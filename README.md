@@ -1,0 +1,126 @@
+# todoers
+
+A small server-side rendered daily TODO application. Pick a day in the calendar view, fill in up to six priority-ordered tasks (and more on demand), assign categories, and mark tasks done. Every edit is saved immediately — there is no save button.
+
+Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the shared category catalog is the unique set `category:list`.
+
+## Tech stack
+
+- **Language**: Rust (edition 2024)
+- **Web framework**: Axum 0.8 (server-side rendered HTML), Tokio runtime
+- **Storage**: Redis 6.2+ via the `redis` crate (async/Tokio)
+- **Frontend**: HTMX 2 (vendored), Tailwind CSS (single generated stylesheet), ES modules in `static/js/`
+- **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
+- **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries
+
+The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules.
+
+## Setup
+
+### Prerequisites
+
+- Rust stable with edition 2024 support
+- A Redis server (no authentication required)
+- Optional: Node.js/npm only if you want to rebuild the Tailwind stylesheet
+
+### Configure Redis
+
+The app reads two environment variables:
+
+| Variable | Default | Development example | Raspberry Pi example |
+| - | - | - | - |
+| `REDIS_URL` | `redis://127.0.0.1:6379` | `redis://192.168.100.254:6379` | `redis://127.0.0.1:6379` |
+| `REDIS_DB` | `0` | `1` | `0` |
+
+On startup the app connects to Redis and seeds the catalog with `Shopping`, `Home`, `Personal`, and `Work`, so Redis must be reachable before launch.
+
+### Build and run
+
+```bash
+# Optional: regenerate the single stylesheet from tailwind.css
+npx tailwindcss -i tailwind.css -o static/styles.css --minify
+
+# Build and run (listens on 0.0.0.0:3000)
+export REDIS_URL=redis://192.168.100.254:6379
+export REDIS_DB=1
+cargo run --release
+```
+
+Then open <http://localhost:3000>. The root path redirects to today's day view; a specific day can be opened directly, for example <http://localhost:3000/day/2026-11-26>.
+
+Use the date picker in the page header to filter to any day — past or future. Changing the date automatically filters to that day via HTMX; the "View day" button is kept as a no-JavaScript fallback. Both go through `/day?date=YYYY-MM-DD` and land on that day's view, so only that day's TODOs are shown. The Previous day / Today / Next day links provide quick navigation.
+
+For a quick local Redis without touching a shared instance:
+
+```bash
+redis-server --port 6390 --save "" --appendonly no
+REDIS_URL=redis://127.0.0.1:6390 REDIS_DB=0 cargo run --release
+```
+
+## Testing the implemented workflows locally
+
+### Automated checks
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build --release
+```
+
+Cross-compilation check for the Raspberry Pi target:
+
+```bash
+rustup target add arm-unknown-linux-gnueabihf
+cargo check --release --target arm-unknown-linux-gnueabihf
+```
+
+### Manual end-to-end check
+
+With Redis and the app running, open a day with no TODOs (for example `/day/2026-11-26`):
+
+1. **Initial view** — the page shows the selected date, the weekday name with its numeric value (2026-11-26 is Thursday, weekday 4), and exactly six empty rows for priorities 1–6. The category dropdowns contain Shopping, Home, Personal, and Work.
+2. **Auto-save** — type a description in row 1 and choose a category. Without pressing save, re-select the day; the description and selected category are still there.
+3. **Done state** — tick the row's checkbox and re-select the day; the checkbox stays checked.
+4. **Add categories** — add `Errands` and confirm it appears in every dropdown. Adding `shopping` again is rejected as a duplicate (HTTP 409).
+5. **More than six TODOs** — click "Add another TODO" three times; new rows get priorities 7, 8, and 9. Type a description into row 7, re-select the day, and confirm it persists while the untouched rows remain empty.
+6. **Canonical example** — store the reference record and open its day:
+
+   ```bash
+   redis-cli -n 0 HSET todo:20261126:priority:1 \
+     date 2026-11-26 todo "Buy supplies for the Raspberry Pi" \
+     priority 1 is_done false weekday 4 category Shopping
+   ```
+
+   The day view shows the task with priority 1, an unchecked box, weekday 4, and Shopping pre-selected.
+
+### Verify persistence directly in Redis
+
+```bash
+redis-cli -n 0 HGETALL todo:20261126:priority:1
+redis-cli -n 0 SMEMBERS category:list
+```
+
+The stored hash contains `date`, `todo`, `priority`, `is_done`, `weekday`, and `category`. Added-row priorities are tracked in the internal key `todo:YYYYMMDD:next`.
+
+### HTTP contract examples
+
+```bash
+curl http://localhost:3000/health
+curl http://localhost:3000/day/2026-11-26
+curl -L 'http://localhost:3000/day?date=2026-11-27'
+
+curl -X PATCH -d 'todo=Buy+supplies+for+the+Raspberry+Pi' \
+  http://localhost:3000/todos/2026-11-26/1/description
+curl -X PATCH -d 'category=Shopping' \
+  http://localhost:3000/todos/2026-11-26/1/category
+curl -X PATCH -d 'is_done=on' \
+  http://localhost:3000/todos/2026-11-26/1/done
+
+curl -X POST http://localhost:3000/day/2026-11-26/todos
+curl -X POST -d 'name=Errands' http://localhost:3000/categories
+```
+
+## Deployment note
+
+The release workflow in `.github/workflows/release.yml` builds binaries for `arm-unknown-linux-gnueabihf` and `x86_64-unknown-linux-gnu`. Copy the armv6l binary to the Raspberry Pi over SSH and run it with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`. Redis is unauthenticated in both environments, so keep port 6379 on a trusted private network.
