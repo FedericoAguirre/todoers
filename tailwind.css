@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Theme tokens and custom utilities. Build output is the single static/styles.css. */
+:root {
+  --color-bg: #f8fafc;
+  --color-surface: #ffffff;
+  --color-text: #0f172a;
+  --color-muted: #475569;
+  --color-border: #cbd5e1;
+  --color-accent: #1d4ed8;
+  --color-danger: #b91c1c;
+  --radius: 0.5rem;
+  --space: 0.75rem;
+}
+
+html {
+  color-scheme: light;
+}
