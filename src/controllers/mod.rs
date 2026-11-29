@@ -4,6 +4,41 @@ pub mod todo_controller;
 
 use std::collections::HashMap;
 
+use axum::{
+    http::{HeaderMap, HeaderValue, header},
+    response::Response,
+};
+use chrono::NaiveDate;
+
+/// Cookie holding the most recently viewed day so the nav can link back to it.
+const DAY_COOKIE: &str = "todoers_day";
+
+/// Remember which day is on screen so navigating to Categories and back keeps it.
+pub fn remember_day(response: &mut Response, date: &str) {
+    if NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
+        return;
+    }
+    let value = format!("{DAY_COOKIE}={date}; Path=/; SameSite=Lax");
+    if let Ok(header_value) = HeaderValue::from_str(&value) {
+        response
+            .headers_mut()
+            .insert(header::SET_COOKIE, header_value);
+    }
+}
+
+/// Read the last viewed day from the request, ignoring invalid values.
+pub fn last_day(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == DAY_COOKIE)
+        .map(|(_, value)| value.to_string())
+        .filter(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok())
+}
+
 /// Minimal URL-encoded form parser; avoids an extra serde dependency.
 pub fn parse_form(bytes: &[u8]) -> HashMap<String, String> {
     let body = String::from_utf8_lossy(bytes);
@@ -89,5 +124,21 @@ mod tests {
         );
         assert_eq!(field_for(&fields, "is_done", 1, "is_done"), Some("on"));
         assert_eq!(field_for(&fields, "is_done", 2, "is_done"), None);
+    }
+
+    #[test]
+    fn reads_the_last_viewed_day_from_cookies() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("theme=dark; todoers_day=2026-11-26"),
+        );
+        assert_eq!(last_day(&headers).as_deref(), Some("2026-11-26"));
+
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("todoers_day=not-a-date"),
+        );
+        assert_eq!(last_day(&headers), None);
     }
 }

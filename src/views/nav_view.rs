@@ -1,0 +1,63 @@
+use super::html::escape;
+
+/// Which entry of the main navigation is the current page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Active {
+    Todos,
+    Categories,
+}
+
+/// Shared layout partial: the main navigation menu rendered on every page.
+///
+/// `todos_href` points back to the currently displayed day so navigating away
+/// to Categories and back does not lose the selected day.
+pub fn render(active: Active, todos_href: &str) -> String {
+    let todos_state = if active == Active::Todos {
+        " class=\"nav-link is-active\" aria-current=\"page\""
+    } else {
+        " class=\"nav-link\""
+    };
+    let categories_state = if active == Active::Categories {
+        " class=\"nav-link is-active\" aria-current=\"page\""
+    } else {
+        " class=\"nav-link\""
+    };
+
+    format!(
+        r##"<nav class="main-nav" aria-label="Main navigation">
+  <ul class="nav-list">
+    <li><a href="{todos_href}"{todos_state}>Todos</a></li>
+    <li><a href="/categories"{categories_state}>Categories</a></li>
+  </ul>
+</nav>"##,
+        todos_href = escape(todos_href),
+        todos_state = todos_state,
+        categories_state = categories_state,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_both_entries_with_the_active_one_highlighted() {
+        let todos = render(Active::Todos, "/?date=2026-11-26");
+        assert!(todos.contains(">Todos</a>"));
+        assert!(todos.contains(">Categories</a>"));
+        assert!(todos.contains("href=\"/?date=2026-11-26\""));
+        assert!(todos.contains("aria-current=\"page\""));
+        assert!(
+            todos.contains(">Categories</a>")
+                && !todos.contains("href=\"/categories\" class=\"nav-link is-active\"")
+        );
+
+        let categories = render(Active::Categories, "/");
+        assert!(
+            categories.contains(
+                "href=\"/categories\" class=\"nav-link is-active\" aria-current=\"page\""
+            )
+        );
+        assert!(categories.contains("href=\"/\""));
+    }
+}

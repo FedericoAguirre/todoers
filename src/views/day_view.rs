@@ -2,6 +2,7 @@ use axum::response::Html;
 use chrono::{Datelike, NaiveDate};
 
 use super::html::escape;
+use super::nav_view::Active;
 use super::todo_row_view::render_row;
 use crate::models::todo::Todo;
 
@@ -75,16 +76,6 @@ pub fn render(
   </nav>
   {notice}
   {message_markup}
-  <section class="category-section" aria-labelledby="category-heading">
-    <h2 id="category-heading">Categories</h2>
-    <form id="category-form" hx-post="/categories" hx-swap="none">
-      <label for="category-name">New category</label>
-      <input id="category-name" name="name" type="text" required maxlength="60"
-        placeholder="e.g. Errands" aria-describedby="category-help">
-      <button type="submit" class="button">Add category</button>
-      <p id="category-help" class="hint">New categories are available in every dropdown.</p>
-    </form>
-  </section>
   <form id="todo-form" class="todo-form" aria-label="TODOs for {date}">
     <ol id="todo-list" class="todo-list">{rows}</ol>
     <button type="button" id="add-row"
@@ -103,10 +94,29 @@ pub fn render(
         rows = rows,
     );
 
-    super::layout::page("Daily TODOs", body)
+    let todos_href = format!("/?date={date}");
+    super::layout::page("Todos", body, Active::Todos, &todos_href)
 }
 
 /// Fragment for a newly added row.
 pub fn new_row(date: &str, priority: u32, categories: &[String]) -> Html<String> {
     Html(render_row(date, priority, None, categories))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_only_todo_controls() {
+        let categories = vec!["Shopping".to_string()];
+        let body = render("2026-11-26", &[], &categories, true, None).0;
+        assert!(body.contains("id=\"todo-form\""));
+        assert!(body.contains("name=\"todo-1\""));
+        assert!(body.contains("name=\"category-1\""));
+        assert!(body.contains("name=\"is_done-1\""));
+        assert!(!body.contains("id=\"category-form\""));
+        assert!(!body.contains("name=\"name\""));
+        assert!(body.contains(">Todos</a>"));
+    }
 }

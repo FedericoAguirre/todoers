@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
-    routing::{get, patch, post},
+    routing::{delete, get, patch, post},
 };
 
 use crate::data::{
@@ -59,7 +59,14 @@ async fn main() {
             "/todos/{date}/{priority}/done",
             patch(controllers::todo_controller::done),
         )
-        .route("/categories", post(controllers::category_controller::add))
+        .route(
+            "/categories",
+            get(controllers::category_controller::page).post(controllers::category_controller::add),
+        )
+        .route(
+            "/categories/{name}",
+            delete(controllers::category_controller::remove),
+        )
         .route("/static/{*path}", get(views::layout::asset))
         .with_state(state);
 

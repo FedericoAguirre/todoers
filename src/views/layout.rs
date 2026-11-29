@@ -4,14 +4,18 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 
+use super::nav_view::{self, Active};
+
 static CSS: &str = include_str!("../../static/styles.css");
 static HTMX: &[u8] = include_bytes!("../../static/htmx.min.js");
 static DOM_JS: &str = include_str!("../../static/js/dom.js");
 static TODO_JS: &str = include_str!("../../static/js/todo-form.js");
-static CATEGORY_JS: &str = include_str!("../../static/js/category-picker.js");
+static CATEGORY_JS: &str = include_str!("../../static/js/category-form.js");
 
 /// HTML shell. Exactly one stylesheet and ES modules; no inline scripts.
-pub fn page(title: &str, body: String) -> Html<String> {
+/// The shared navigation partial is rendered here so it appears on every page.
+pub fn page(title: &str, body: String, active: Active, todos_href: &str) -> Html<String> {
+    let navigation = nav_view::render(active, todos_href);
     Html(format!(
         r#"<!doctype html>
 <html lang="en">
@@ -23,13 +27,15 @@ pub fn page(title: &str, body: String) -> Html<String> {
   <script src="/static/htmx.min.js"></script>
   <script type="module" src="/static/js/dom.js"></script>
   <script type="module" src="/static/js/todo-form.js"></script>
-  <script type="module" src="/static/js/category-picker.js"></script>
+  <script type="module" src="/static/js/category-form.js"></script>
 </head>
 <body>
+{navigation}
 {body}
 </body>
 </html>"#,
         title = title,
+        navigation = navigation,
         body = body,
     ))
 }
@@ -47,7 +53,7 @@ pub async fn asset(Path(path): Path<String>) -> Response {
             "application/javascript; charset=utf-8",
             TODO_JS.as_bytes().to_vec(),
         ),
-        "js/category-picker.js" => (
+        "js/category-form.js" => (
             "application/javascript; charset=utf-8",
             CATEGORY_JS.as_bytes().to_vec(),
         ),

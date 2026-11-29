@@ -102,4 +102,36 @@ impl CategoryRepository for MemoryCategoryRepository {
         self.names.lock().unwrap().push(name.trim().to_string());
         Ok(())
     }
+
+    async fn remove(&self, name: &str) -> Result<(), String> {
+        let needle = name.trim().to_lowercase();
+        let mut names = self.names.lock().unwrap();
+        let index = names
+            .iter()
+            .position(|existing| existing.to_lowercase() == needle)
+            .ok_or_else(|| "category not found".to_string())?;
+        names.remove(index);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn categories_can_be_added_listed_and_removed() {
+        let repository = MemoryCategoryRepository::default();
+        repository.add("Errands").await.unwrap();
+        repository.add("Home").await.unwrap();
+        assert_eq!(repository.list().await, vec!["Errands", "Home"]);
+
+        // Removal is case-insensitive, matching the catalog's uniqueness rule.
+        repository.remove("errands").await.unwrap();
+        assert_eq!(repository.list().await, vec!["Home"]);
+        assert_eq!(
+            repository.remove("errands").await,
+            Err("category not found".to_string())
+        );
+    }
 }

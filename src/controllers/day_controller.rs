@@ -8,9 +8,27 @@ use chrono::NaiveDate;
 use crate::data::AppState;
 use crate::views::day_view;
 
-pub async fn root() -> Redirect {
+/// The default landing page: the Todos page for today (or a requested day).
+pub async fn root(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
+    let params = super::parse_form(query.unwrap_or_default().as_bytes());
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    Redirect::temporary(&format!("/day/{today}"))
+    let date = params
+        .get("date")
+        .filter(|date| valid_date(date))
+        .cloned()
+        .unwrap_or(today);
+    render_day(&state, &date).await
+}
+
+/// Shared day renderer used by both `/` and `/day/{date}`.
+async fn render_day(state: &AppState, date: &str) -> Response {
+    let todos = state.todos.list_for_date(date).await;
+    let categories = state.categories.list().await;
+    let has_recorded = state.todos.has_recorded(date).await;
+    let mut response =
+        day_view::render(date, &todos, &categories, has_recorded, None).into_response();
+    super::remember_day(&mut response, date);
+    response
 }
 
 fn valid_date(date: &str) -> bool {
@@ -22,7 +40,7 @@ pub async fn filter(RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
     let params = super::parse_form(query.unwrap_or_default().as_bytes());
     let date = params.get("date").map(String::as_str).unwrap_or("");
     if date.is_empty() {
-        return root().await.into_response();
+        return Redirect::temporary("/").into_response();
     }
     if !valid_date(date) {
         return (StatusCode::BAD_REQUEST, "Invalid date").into_response();
@@ -44,10 +62,7 @@ pub async fn day(State(state): State<AppState>, Path(date): Path<String>) -> Res
     if !valid_date(&date) {
         return (StatusCode::BAD_REQUEST, "Invalid date").into_response();
     }
-    let todos = state.todos.list_for_date(&date).await;
-    let categories = state.categories.list().await;
-    let has_recorded = state.todos.has_recorded(&date).await;
-    day_view::render(&date, &todos, &categories, has_recorded, None).into_response()
+    render_day(&state, &date).await
 }
 
 pub async fn add_row(State(state): State<AppState>, Path(date): Path<String>) -> Response {

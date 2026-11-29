@@ -67,4 +67,25 @@ impl CategoryRepository for RedisCategoryRepository {
             .await
             .map_err(|error| format!("failed to add category: {error}"))
     }
+
+    async fn remove(&self, name: &str) -> Result<(), String> {
+        let needle = match Category::new(name) {
+            Ok(category) => category.key(),
+            Err(_) => return Err("category not found".to_string()),
+        };
+        // The catalog is case-insensitive, so remove the canonical stored spelling.
+        let stored = self
+            .list()
+            .await
+            .into_iter()
+            .find(|existing| Category::new(existing).map(|item| item.key()) == Ok(needle.clone()))
+            .ok_or_else(|| "category not found".to_string())?;
+        let mut connection = self.connection.clone();
+        redis::cmd("SREM")
+            .arg(CATEGORY_SET)
+            .arg(stored)
+            .query_async::<()>(&mut connection)
+            .await
+            .map_err(|error| format!("failed to remove category: {error}"))
+    }
 }

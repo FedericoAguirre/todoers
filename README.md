@@ -1,6 +1,6 @@
 # todoers
 
-A small server-side rendered daily TODO application. Pick a day in the calendar view, fill in up to six priority-ordered tasks (and more on demand), assign categories, and mark tasks done. Every edit is saved immediately — there is no save button.
+A small server-side rendered daily TODO application. Two dedicated pages are reachable from the navigation menu: **Todos** (the default landing page) for picking a day, filling in up to six priority-ordered tasks, assigning categories and marking tasks done, and **Categories** for creating, listing and deleting the shared category catalog. Every TODO edit is saved immediately — there is no save button.
 
 Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the shared category catalog is the unique set `category:list`.
 
@@ -46,9 +46,11 @@ export REDIS_DB=1
 cargo run --release
 ```
 
-Then open <http://localhost:3000>. The root path redirects to today's day view; a specific day can be opened directly, for example <http://localhost:3000/day/2026-11-26>.
+Then open <http://localhost:3000>. The root path renders the Todos page for today; a specific day can be opened directly at `/?date=YYYY-MM-DD` or `/day/YYYY-MM-DD` (for example <http://localhost:3000/day/2026-11-26>). The Todos page is the default landing page.
 
 Use the date picker in the page header to filter to any day — past or future. Changing the date automatically filters to that day via HTMX; the "View day" button is kept as a no-JavaScript fallback. Both go through `/day?date=YYYY-MM-DD` and land on that day's view, so only that day's TODOs are shown. The Previous day / Today / Next day links provide quick navigation.
+
+The navigation menu is rendered on both pages. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
 
 For a quick local Redis without touching a shared instance:
 
@@ -82,7 +84,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 1. **Initial view** — the page shows the selected date, the weekday name with its numeric value (2026-11-26 is Thursday, weekday 4), and exactly six empty rows for priorities 1–6. The category dropdowns contain Shopping, Home, Personal, and Work.
 2. **Auto-save** — type a description in row 1 and choose a category. Without pressing save, re-select the day; the description and selected category are still there.
 3. **Done state** — tick the row's checkbox and re-select the day; the checkbox stays checked.
-4. **Add categories** — add `Errands` and confirm it appears in every dropdown. Adding `shopping` again is rejected as a duplicate (HTTP 409).
+4. **Add categories** — open the Categories page, add `Errands`, and confirm it appears in the list and in every Todos dropdown. Adding `shopping` again is rejected as a duplicate (HTTP 409). Deleting a category removes it from the list and from future dropdowns.
 5. **More than six TODOs** — click "Add another TODO" three times; new rows get priorities 7, 8, and 9. Type a description into row 7, re-select the day, and confirm it persists while the untouched rows remain empty.
 6. **Canonical example** — store the reference record and open its day:
 
@@ -107,7 +109,10 @@ The stored hash contains `date`, `todo`, `priority`, `is_done`, `weekday`, and `
 
 ```bash
 curl http://localhost:3000/health
+curl http://localhost:3000/                       # Todos page (today)
+curl 'http://localhost:3000/?date=2026-11-26'     # Todos page for a specific day
 curl http://localhost:3000/day/2026-11-26
+curl http://localhost:3000/categories             # Categories page
 curl -L 'http://localhost:3000/day?date=2026-11-27'
 
 curl -X PATCH -d 'todo=Buy+supplies+for+the+Raspberry+Pi' \
@@ -119,6 +124,7 @@ curl -X PATCH -d 'is_done=on' \
 
 curl -X POST http://localhost:3000/day/2026-11-26/todos
 curl -X POST -d 'name=Errands' http://localhost:3000/categories
+curl -X DELETE 'http://localhost:3000/categories/Home%20%26%20Garden'
 ```
 
 ## Deployment note

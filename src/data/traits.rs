@@ -19,4 +19,5 @@ pub trait CategoryRepository: Send + Sync {
     async fn list(&self) -> Vec<String>;
     async fn contains(&self, name: &str) -> bool;
     async fn add(&self, name: &str) -> Result<(), String>;
+    async fn remove(&self, name: &str) -> Result<(), String>;
 }

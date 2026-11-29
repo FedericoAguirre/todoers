@@ -85,8 +85,5 @@ pub fn checkbox_fragment(date: &str, priority: u32, done: bool) -> Html<String> 
 
 /// Fragment returned by auto-save endpoints: an accessible live status message.
 pub fn status_fragment(message: &str) -> Html<String> {
-    Html(format!(
-        "<span id=\"status\" hx-swap-oob=\"true\" role=\"status\" aria-live=\"polite\">{}</span>",
-        escape(message)
-    ))
+    Html(super::html::oob_status(message))
 }
