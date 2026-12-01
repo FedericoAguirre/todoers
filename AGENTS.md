@@ -1,0 +1,89 @@
+# AGENTS.md — Todoers app
+
+Source of truth for AI agents and developers working on the Todoers app.
+
+## 1\. System overview
+
+- **What it is:** a single-user TODO application. One day at a time: pick a day in the calendar, manage that day's TODOs (description, priority 1–6, category, `is_done`), and track progress.  
+- **Stack:** Rust \+ Axum, server-side rendered frontend, HTMX, Tailwind, Redis (unauthenticated). No client-side router, no SPA framework.  
+- **Dev machine:** macOS, MacBook Pro M3.  
+- **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local Redis 6.2.6 on the default port. Deploy by copying the binary over SSH. A GitHub workflow cross-compiles for Raspberry Pi and x86\_64.  
+
+## 2\. Architecture — non-negotiable
+
+- **Strict MVC at all times**, including a dedicated data-access layer. No Redis call from a controller or a template. Flow: `Route (Axum handler) → Controller → Service → Repository (Redis) → Template`.
+
+- **Server-side rendering \+ HTMX.** Pages are rendered on the server. HTMX is used only for partial updates (autosave, toggle `is_done`, gadget refresh, clone). Never introduce a client-side router.
+
+- **Routes:**
+
+| Route | Purpose |
+| :---- | :---- |
+| `GET /` | Todos page (default landing page) |
+| `GET /categories` | Categories page |
+| `POST /todos/clone` | Clone the selected day's TODOs to a target date; re-renders the Todos view for the target date |
+| HTMX fragments | Autosave field edits, `is_done` toggle, progress gadget refresh |
+
+- **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
+
+- **New crates must be fully justified.** Prefer the standard library and what is already in the project. A new dependency needs a one-line reason recorded in the PR (what it does, why nothing in the tree already does it).
+
+- **Every new feature ships with its own accessible form** in the app. No feature without a UI form; no hidden-only API behavior.
+
+## 3\. Data model — Redis conventions
+
+- **TODO — Redis Hash**, key `todo:YYYYMMDD:priority:N`: `date` (YYYY-MM-DD), `todo` (string), `priority` (int, 1–6 by default, increments by 1 when more than 6 are added), `is_done` (bool, default `false`), `weekday` (int, 1–7 starting Monday), `category` (optional string, default empty).  
+- **Category — Redis Set**, key `category:list`. Unique by construction, e.g. `SADD category:list "Wellness", "Work", "Education", "Familiar", "Personal", "Alternative", "Other"`.  
+- **Rules:**  
+  - Autosave: description/category edits persist immediately on change.  
+  - Empty rows are allowed, but a day must have at least one TODO recorded.  
+  - The category dropdown on the Todos page always reads from `category:list` on render, so categories created on the Categories page are available immediately. The Todos page keeps the dropdown only — category creation/maintenance lives on the Categories page.  
+  - **Clone:** copies description, priority, category; recomputes `weekday` from the target date; forces `is_done = false`. Source day untouched. If the target date already has TODOs, append after the highest existing priority (never overwrite). Cloning is not deduplicated — running it twice creates two copies; the UI confirms count \+ target date. After cloning, the calendar selection follows the target date.  
+- **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (192.168.100.254:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
+- **Decided (2026-11-29):** deleting a category is **blocked while any TODO uses that category**. The Categories page shows a message explaining why it cannot be deleted. No cascade, no silent clearing — the user must reassign or remove those TODOs first.
+
+## 4\. Design guide
+
+- **One main stylesheet** for all CSS/Tailwind. No per-page stylesheets, no inline `<style>` blocks.  
+- **Minimalist, striking design** (the progress gadget sets the tone): generous whitespace, one bold accent color, one focal element per view (the gadget's large completion percentage). Define accent tokens once in the main stylesheet and reuse them; do not invent new colors per page.  
+- **Progress gadget** (Todos screen, above the list): total, completed, pending \+ a progress ring/bar with percentage. Counts are computed server-side from the day's hashes and rendered as a reusable partial. Toggling `is_done` re-renders the gadget via HTMX out-of-band swap. The gadget is read-only — no editing controls inside it. Empty day: zero totals, empty progress state, no error.  
+- **Responsive \+ WCAG on every form and page:** labels on all inputs, visible focus states, keyboard-operable controls, sufficient contrast, meaningful `aria` where the visual alone carries meaning (progress ring, checkboxes). Test at 360 px width and with keyboard only before marking a page done.  
+- **JavaScript:** own module/folder, reusable wherever possible. No inline `onclick` handlers in templates; no duplicated per-page scripts.
+
+### Accessibility — native HTML first
+
+- Prefer native HTML elements with built-in semantics and ARIA behavior (`<dialog>` for modals, `<input type="date">` for date pickers, `<nav>` with real links for navigation, `<details>` for disclosures). They carry the ARIA patterns (focus management, keyboard support, screen-reader announcements) for free, with no dependency.  
+- Use ARIA attributes and the WAI-ARIA APG patterns only when no native element covers the need, and follow the APG pattern exactly (keyboard interaction, focus, roles and states).  
+- Do **not** introduce Headless UI or Radix: both require React (Headless UI also Vue) and this stack is server-rendered HTML \+ HTMX with no JS framework. Adding one would mean adopting a whole framework just for components. Any exception needs explicit approval and a written justification.
+
+## 5\. Development workflow
+
+1. Run Redis locally (dev: 192.168.100.254:6379, DB 1 — see §3 open decision) and `cargo run`. Verify the Todos page renders with 6 default rows for today.  
+2. Implement one user story at a time, in spec order: core single page → split pages \+ menu → clone → gadget.  
+3. Keep a change small and shippable: route \+ service \+ repository \+ template  
+   + test, then move on. Do not stack unrelated stories in one change.  
+4. Before pushing: `cargo fmt`, `cargo clippy`, `cargo test`, and a manual pass of the story's acceptance criteria (§7).  
+5. Cross-compile check: the GitHub workflow builds for Pi (armv6l) and x86\_64. A change that builds on macOS but breaks the Pi target is not done.  
+6. Deploy: copy the binary over SSH to the Pi, restart the service, and smoke-test `GET /` plus one autosave edit against the Pi's Redis.
+
+## 6\. Testing
+
+- **Automated:** unit tests for the repository layer (key formats, clone priority appending, `is_done` default, category Set uniqueness); handler tests for each route and HTMX fragment (status \+ fragment content).  
+- **Manual / user testing (UAT):** walk the acceptance criteria of the story under test (§7) on macOS first, then repeat the happy path on the Pi — the Pi is 32-bit armv6l and is where regressions hide.  
+- **Seed data for UAT:** a script or endpoint that seeds one day with 6 TODOs (mixed done/pending, mixed categories) and a few categories, so a tester starts from a known state in seconds. Never seed against the Pi's production database.  
+- **Regression rule:** a bug found in UAT gets a failing test first, then the fix. No fix without the test.
+
+## 7\. Acceptance checklists (from the spec — run these before calling a story done)
+
+- **Split pages \+ menu:** menu on every page (`Todos`, `Categories`); `/` is the landing page; Todos page has no category management controls; Categories page has no TODO editing controls; switching pages loses no state; active menu entry highlighted.  
+- **Clone:** "Clone day" control only when the day has TODOs; date picker validates YYYY-MM-DD; clones copy description/priority/category with `is_done = false`; source unchanged; target collisions append, never overwrite; empty day cannot be cloned; after cloning, the screen shows the target date and its cloned TODOs.  
+- **Gadget:** shows total/completed/pending \+ percentage visual; updates immediately on toggle without full reload; empty day shows zeros, no error; read-only.
+
+## 8\. Definition of done
+
+- [ ] Acceptance checklist (§7) for the story passes on macOS and the happy path passes on the Pi.  
+- [ ] No new crate without a written justification.  
+- [ ] Single stylesheet, no inline styles, no per-page scripts.  
+- [ ] `cargo fmt`, `cargo clippy` (no warnings), `cargo test` green.  
+- [ ] Spec updated if behavior changed (the README.md and AGENTS.md are updated in the same change, not later).  
+- [ ] AGENTS.md updated if a rule, decision, or workflow changed.

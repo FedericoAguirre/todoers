@@ -29,10 +29,10 @@ The app reads two environment variables:
 
 | Variable | Default | Development example | Raspberry Pi example |
 | - | - | - | - |
-| `REDIS_URL` | `redis://127.0.0.1:6379` | `redis://192.168.100.254:6379` | `redis://127.0.0.1:6379` |
-| `REDIS_DB` | `0` | `1` | `0` |
+| `REDIS_URL` | `redis://192.168.100.254:6379` | `redis://192.168.100.254:6379` | `redis://192.168.100.254:6379` |
+| `REDIS_DB` | `1` | `1` | `0` |
 
-On startup the app connects to Redis and seeds the catalog with `Shopping`, `Home`, `Personal`, and `Work`, so Redis must be reachable before launch.
+On startup the app connects to Redis and seeds the catalog with "Wellness", "Work", "Education", "Familiar", "Personal", "Alternative", "Other", so Redis must be reachable before launch.
 
 ### Build and run
 
@@ -56,7 +56,7 @@ For a quick local Redis without touching a shared instance:
 
 ```bash
 redis-server --port 6390 --save "" --appendonly no
-REDIS_URL=redis://127.0.0.1:6390 REDIS_DB=0 cargo run --release
+REDIS_URL=redis://192.168.100.254:6390 REDIS_DB=0 cargo run --release
 ```
 
 ## Testing the implemented workflows locally
@@ -129,4 +129,4 @@ curl -X DELETE 'http://localhost:3000/categories/Home%20%26%20Garden'
 
 ## Deployment note
 
-The release workflow in `.github/workflows/release.yml` builds binaries for `arm-unknown-linux-gnueabihf` and `x86_64-unknown-linux-gnu`. Copy the armv6l binary to the Raspberry Pi over SSH and run it with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`. Redis is unauthenticated in both environments, so keep port 6379 on a trusted private network.
+The release workflow in `.github/workflows/release.yml` builds binaries for `arm-unknown-linux-gnueabihf` and `x86_64-unknown-linux-gnu`. Copy the armv6l binary to the Raspberry Pi over SSH and run it with `REDIS_URL=redis://192.168.100.254:6379` and `REDIS_DB=0`. Redis is unauthenticated in both environments, so keep port 6379 on a trusted private network.
