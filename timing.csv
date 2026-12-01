@@ -1,4 +1,5 @@
-Feature,MinutesEstimation,AIModel,Start,End,SpecMisses,FixesStart,FixesEnd,Fixes,Notes
+Feature,MinutesEstimation,AIModel,Start,End,SpecMisses,FixesStart,FixesEnd,Fixes,notes
 001-Start,660,Hy4 flash Free,2026-11-28 22:14:00,2026-11-28 22:46:00,1,2026-11-28 22:55:00,2026-11-29 0:18:00,7,
 002-Split_main,165,Hy4 flash Free,2026-11-29 10:40:00,2026-11-29 10:54:00,0,,,0,
 003_clone_todos,150,DeepSeek V4.1 Flash Free,2026-11-30 20:43:00,2026-11-30 20:53:00,0,2026-11-30 21:01:00,2026-11-30 21:19:00,1,"Cloning worked as expected, after cleaning previous todos"
+004_todos_progress_gadget,150,DeepSeek V4.1 Flash Free,2026-11-30 22:44:10,2026-11-30 22:49:12,,,,0,
