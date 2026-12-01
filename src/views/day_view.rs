@@ -14,6 +14,19 @@ pub fn render(
     has_recorded: bool,
     message: Option<&str>,
 ) -> Html<String> {
+    let body = render_main(date, todos, categories, has_recorded, message);
+    let todos_href = format!("/?date={date}");
+    super::layout::page("Todos", body, Active::Todos, &todos_href)
+}
+
+/// Render just the `<main>` region so HTMX can replace it after cloning.
+pub fn render_main(
+    date: &str,
+    todos: &[Todo],
+    categories: &[String],
+    has_recorded: bool,
+    message: Option<&str>,
+) -> String {
     let weekday = NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map(|parsed| parsed.weekday().number_from_monday())
         .unwrap_or(0);
@@ -53,9 +66,10 @@ pub fn render(
     let message_markup = message
         .map(|text| format!("<p class=\"notice\" role=\"alert\">{}</p>", escape(text)))
         .unwrap_or_default();
+    let clone_control = clone_control(date, &next_day, has_recorded);
 
-    let body = format!(
-        r##"<main class="page">
+    format!(
+        r##"<main id="day-main" class="page">
   <header class="page-header">
     <h1>Daily TODOs</h1>
     <p class="selected-day"><time datetime="{date}">{date}</time> &middot;
@@ -82,6 +96,7 @@ pub fn render(
       hx-post="/day/{date}/todos" hx-target="#todo-list" hx-swap="beforeend"
       class="button">Add another TODO</button>
   </form>
+  {clone_control}
   <div id="status" role="status" aria-live="polite" class="sr-only"></div>
 </main>"##,
         date = date,
@@ -92,10 +107,42 @@ pub fn render(
         notice = notice,
         message_markup = message_markup,
         rows = rows,
-    );
+        clone_control = clone_control,
+    )
+}
 
-    let todos_href = format!("/?date={date}");
-    super::layout::page("Todos", body, Active::Todos, &todos_href)
+/// The "Clone day" control. It stays visible on empty days but is disabled and
+/// explains that there is nothing to clone.
+fn clone_control(date: &str, default_target: &str, has_recorded: bool) -> String {
+    let disabled = if has_recorded { "" } else { " disabled" };
+    let unavailable = if has_recorded {
+        String::new()
+    } else {
+        "<p class=\"notice\" role=\"status\">There are no TODOs to clone for this day.</p>"
+            .to_string()
+    };
+
+    format!(
+        r##"<section class="clone-section" aria-labelledby="clone-heading">
+    <h2 id="clone-heading">Clone day</h2>
+    <form id="clone-form" class="clone-form" method="post" action="/todos/clone"
+      hx-post="/todos/clone" hx-target="#day-main" hx-swap="outerHTML">
+      <input type="hidden" name="source" value="{date}">
+      <label for="clone-target">Copy this day's TODOs to</label>
+      <input type="date" id="clone-target" name="target" value="{default_target}" required
+        aria-describedby="clone-help clone-status"{disabled}>
+      <button type="submit" class="button"{disabled}>Clone day</button>
+      <p id="clone-help" class="hint">Copies the description, priority and category.
+        Cloned TODOs always start not done, and running the clone twice creates two copies.</p>
+      <p id="clone-status" class="field-error" role="alert" aria-live="assertive"></p>
+    </form>
+    {unavailable}
+  </section>"##,
+        date = date,
+        default_target = default_target,
+        disabled = disabled,
+        unavailable = unavailable,
+    )
 }
 
 /// Fragment for a newly added row.
@@ -106,17 +153,55 @@ pub fn new_row(date: &str, priority: u32, categories: &[String]) -> Html<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::todo::Todo;
 
     #[test]
     fn renders_only_todo_controls() {
         let categories = vec!["Shopping".to_string()];
-        let body = render("2026-11-26", &[], &categories, true, None).0;
+        let body = render_main("2026-11-26", &[], &categories, true, None);
         assert!(body.contains("id=\"todo-form\""));
         assert!(body.contains("name=\"todo-1\""));
         assert!(body.contains("name=\"category-1\""));
         assert!(body.contains("name=\"is_done-1\""));
         assert!(!body.contains("id=\"category-form\""));
         assert!(!body.contains("name=\"name\""));
-        assert!(body.contains(">Todos</a>"));
+        assert!(body.contains("id=\"clone-form\""));
+    }
+
+    #[test]
+    fn enables_clone_only_when_the_day_has_recorded_todos() {
+        let categories = vec!["Shopping".to_string()];
+        let empty = render_main("2026-11-26", &[], &categories, false, None);
+        assert!(empty.contains("There are no TODOs to clone for this day."));
+        assert!(
+            empty.contains("id=\"clone-target\" name=\"target\" value=\"2026-11-27\" required")
+        );
+        assert!(
+            empty.contains(
+                "required\n        aria-describedby=\"clone-help clone-status\" disabled"
+            )
+        );
+
+        let todo = Todo::new("2026-11-26", "Buy supplies", 1, false, "Shopping").unwrap();
+        let filled = render_main("2026-11-26", &[todo], &categories, true, None);
+        assert!(!filled.contains("There are no TODOs to clone"));
+        assert!(!filled.contains("disabled"));
+        assert!(filled.contains("hx-post=\"/todos/clone\""));
+        assert!(filled.contains("hx-target=\"#day-main\""));
+    }
+
+    #[test]
+    fn shows_the_clone_confirmation_message() {
+        let categories = vec!["Shopping".to_string()];
+        let body = render_main(
+            "2026-12-01",
+            &[],
+            &categories,
+            false,
+            Some("Cloned 2 TODOs to 2026-12-01 (Tuesday)."),
+        );
+        assert!(body.contains("Cloned 2 TODOs to 2026-12-01 (Tuesday)."));
+        assert!(body.contains("<time datetime=\"2026-12-01\">2026-12-01</time>"));
+        assert!(body.contains("Tuesday"));
     }
 }

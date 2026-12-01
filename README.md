@@ -50,6 +50,8 @@ Then open <http://localhost:3000>. The root path renders the Todos page for toda
 
 Use the date picker in the page header to filter to any day — past or future. Changing the date automatically filters to that day via HTMX; the "View day" button is kept as a no-JavaScript fallback. Both go through `/day?date=YYYY-MM-DD` and land on that day's view, so only that day's TODOs are shown. The Previous day / Today / Next day links provide quick navigation.
 
+Below the TODO list, the **Clone day** control copies the selected day's TODOs to another date chosen with a date picker. Each copy keeps its description, priority and category, recomputes the weekday for the target date and starts with `is_done = false`. The source day is untouched; on a target day that already has TODOs the copies are appended after the highest existing priority, so nothing is overwritten. The clone is not deduplicated: running it twice creates two copies, and the confirmation message reports the number of TODOs cloned and the target date. After cloning, the view and the date picker follow the target date. The control is disabled with an explanation when the selected day has no TODOs.
+
 The navigation menu is rendered on both pages. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
 
 For a quick local Redis without touching a shared instance:
@@ -86,7 +88,8 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 3. **Done state** — tick the row's checkbox and re-select the day; the checkbox stays checked.
 4. **Add categories** — open the Categories page, add `Errands`, and confirm it appears in the list and in every Todos dropdown. Adding `shopping` again is rejected as a duplicate (HTTP 409). Deleting a category removes it from the list and from future dropdowns.
 5. **More than six TODOs** — click "Add another TODO" three times; new rows get priorities 7, 8, and 9. Type a description into row 7, re-select the day, and confirm it persists while the untouched rows remain empty.
-6. **Canonical example** — store the reference record and open its day:
+6. **Clone a day** — on a day with at least one recorded TODO, use the "Clone day" date picker to choose a future date and submit. Confirm the header, date picker and nav now show the target date; the copies keep description, priority and category but are unchecked (`is_done = false`). Return to the source day and confirm it is unchanged. Clone onto a day that already has TODOs and confirm the new rows start after the highest existing priority. Clone again to confirm the operation is not deduplicated and the message reports the new count.
+7. **Canonical example** — store the reference record and open its day:
 
    ```bash
    redis-cli -n 0 HSET todo:20261126:priority:1 \
@@ -123,6 +126,7 @@ curl -X PATCH -d 'is_done=on' \
   http://localhost:3000/todos/2026-11-26/1/done
 
 curl -X POST http://localhost:3000/day/2026-11-26/todos
+curl -X POST -d 'source=2026-11-26&target=2026-12-01' http://localhost:3000/todos/clone
 curl -X POST -d 'name=Errands' http://localhost:3000/categories
 curl -X DELETE 'http://localhost:3000/categories/Home%20%26%20Garden'
 ```
