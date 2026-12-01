@@ -12,6 +12,21 @@ pub enum Active {
 /// `todos_href` points back to the currently displayed day so navigating away
 /// to Categories and back does not lose the selected day.
 pub fn render(active: Active, todos_href: &str) -> String {
+    render_with(active, todos_href, false)
+}
+
+/// Render the navigation as an out-of-band swap so the Todos link follows a
+/// newly cloned target date without a full page reload.
+pub fn render_oob(active: Active, todos_href: &str) -> String {
+    render_with(active, todos_href, true)
+}
+
+fn render_with(active: Active, todos_href: &str, oob: bool) -> String {
+    let oob_attribute = if oob {
+        " hx-swap-oob=\"outerHTML\""
+    } else {
+        ""
+    };
     let todos_state = if active == Active::Todos {
         " class=\"nav-link is-active\" aria-current=\"page\""
     } else {
@@ -24,13 +39,14 @@ pub fn render(active: Active, todos_href: &str) -> String {
     };
 
     format!(
-        r##"<nav class="main-nav" aria-label="Main navigation">
+        r##"<nav id="main-nav" class="main-nav" aria-label="Main navigation"{oob_attribute}>
   <ul class="nav-list">
     <li><a href="{todos_href}"{todos_state}>Todos</a></li>
     <li><a href="/categories"{categories_state}>Categories</a></li>
   </ul>
 </nav>"##,
         todos_href = escape(todos_href),
+        oob_attribute = oob_attribute,
         todos_state = todos_state,
         categories_state = categories_state,
     )
@@ -59,5 +75,13 @@ mod tests {
             )
         );
         assert!(categories.contains("href=\"/\""));
+    }
+
+    #[test]
+    fn renders_an_out_of_band_variant_for_clone_refreshes() {
+        let navigation = render_oob(Active::Todos, "/?date=2026-12-01");
+        assert!(navigation.contains("id=\"main-nav\""));
+        assert!(navigation.contains("hx-swap-oob=\"outerHTML\""));
+        assert!(navigation.contains("href=\"/?date=2026-12-01\""));
     }
 }

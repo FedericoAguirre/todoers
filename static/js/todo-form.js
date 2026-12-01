@@ -21,6 +21,38 @@ export function initTodoForm() {
       addRow.addEventListener('htmx:afterRequest', () => announce(''));
     }
   });
+
+  // Clone errors arrive as a non-2xx response, so HTMX does not swap them in.
+  // Surface the server's message next to the target date instead.
+  document.addEventListener('htmx:beforeRequest', (event) => {
+    if (!event.detail?.elt?.matches('#clone-form')) {
+      return;
+    }
+    const target = qs('#clone-target');
+    const status = qs('#clone-status');
+    if (target) {
+      clearInvalid(target);
+    }
+    if (status) {
+      status.textContent = '';
+    }
+  });
+
+  document.addEventListener('htmx:responseError', (event) => {
+    if (!event.detail?.elt?.matches('#clone-form')) {
+      return;
+    }
+    const target = qs('#clone-target');
+    const status = qs('#clone-status');
+    const message =
+      event.detail.xhr?.responseText?.trim() || 'Could not clone this day.';
+    if (target) {
+      describeInvalid(target, message);
+    }
+    if (status) {
+      status.textContent = message;
+    }
+  });
 }
 
 initTodoForm();

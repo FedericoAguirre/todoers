@@ -1,12 +1,16 @@
 use axum::{
+    body::Bytes,
     extract::{Path, RawQuery, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
 };
 use chrono::NaiveDate;
 
+use super::{parse_form, remember_day};
 use crate::data::AppState;
-use crate::views::day_view;
+use crate::services::todo_service::{self, CloneError};
+use crate::views::nav_view::Active;
+use crate::views::{day_view, html, nav_view};
 
 /// The default landing page: the Todos page for today (or a requested day).
 pub async fn root(State(state): State<AppState>, RawQuery(query): RawQuery) -> Response {
@@ -72,4 +76,173 @@ pub async fn add_row(State(state): State<AppState>, Path(date): Path<String>) ->
     let priority = state.todos.allocate_added_priority(&date).await;
     let categories = state.categories.list().await;
     day_view::new_row(&date, priority, &categories).into_response()
+}
+
+/// Clone the source day's TODOs onto a target date and re-render that day.
+pub async fn clone_day(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+    let form = parse_form(&body);
+    let source = form.get("source").map(String::as_str).unwrap_or("");
+    let target = form.get("target").map(String::as_str).unwrap_or("");
+
+    match todo_service::clone_day(state.todos.as_ref(), source, target).await {
+        Ok(outcome) => {
+            if !headers.contains_key("hx-request") {
+                let mut response =
+                    Redirect::to(&format!("/day/{}", outcome.target)).into_response();
+                remember_day(&mut response, &outcome.target);
+                return response;
+            }
+            let todos = state.todos.list_for_date(&outcome.target).await;
+            let categories = state.categories.list().await;
+            let has_recorded = state.todos.has_recorded(&outcome.target).await;
+            let weekday = NaiveDate::parse_from_str(&outcome.target, "%Y-%m-%d")
+                .map(|date| date.format("%A").to_string())
+                .unwrap_or_default();
+            let noun = if outcome.cloned == 1 { "TODO" } else { "TODOs" };
+            let message = format!(
+                "Cloned {} {} to {} ({}).",
+                outcome.cloned, noun, outcome.target, weekday
+            );
+            let main = day_view::render_main(
+                &outcome.target,
+                &todos,
+                &categories,
+                has_recorded,
+                Some(&message),
+            );
+            let todos_href = format!("/?date={}", outcome.target);
+            let navigation = nav_view::render_oob(Active::Todos, &todos_href);
+            let mut response = Html(format!("{main}{navigation}")).into_response();
+            remember_day(&mut response, &outcome.target);
+            response
+        }
+        Err(CloneError::InvalidDate) => (
+            StatusCode::BAD_REQUEST,
+            Html(html::escape(
+                "Choose valid source and target dates (YYYY-MM-DD).",
+            )),
+        )
+            .into_response(),
+        Err(CloneError::NothingToClone) => (
+            StatusCode::BAD_REQUEST,
+            Html(html::escape("There are no TODOs to clone for this day.")),
+        )
+            .into_response(),
+        Err(CloneError::Storage(error)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Html(html::escape(&error)),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
+    use crate::data::traits::TodoRepository;
+    use crate::models::todo::Todo;
+
+    fn state_with(todos: Arc<MemoryTodoRepository>) -> AppState {
+        AppState {
+            todos,
+            categories: Arc::new(MemoryCategoryRepository::default()),
+        }
+    }
+
+    async fn body_text(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn htmx_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("hx-request", HeaderValue::from_static("true"));
+        headers
+    }
+
+    #[tokio::test]
+    async fn clone_handler_renders_the_target_day_with_a_confirmation() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, true, "Shopping").unwrap())
+            .await
+            .unwrap();
+
+        let response = clone_day(
+            State(state_with(todos)),
+            htmx_headers(),
+            Bytes::from_static(b"source=2026-11-26&target=2026-12-01"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::SET_COOKIE)
+                .unwrap(),
+            "todoers_day=2026-12-01; Path=/; SameSite=Lax"
+        );
+        let body = body_text(response).await;
+        assert!(body.contains("id=\"day-main\""));
+        assert!(body.contains("<time datetime=\"2026-12-01\">2026-12-01</time>"));
+        assert!(body.contains("Cloned 1 TODO to 2026-12-01 (Tuesday)."));
+        assert!(body.contains("hx-swap-oob=\"outerHTML\""));
+        assert!(body.contains("href=\"/?date=2026-12-01\""));
+    }
+
+    #[tokio::test]
+    async fn clone_handler_rejects_a_day_with_nothing_to_clone() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        let response = clone_day(
+            State(state_with(todos)),
+            htmx_headers(),
+            Bytes::from_static(b"source=2026-11-26&target=2026-12-01"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            body_text(response)
+                .await
+                .contains("There are no TODOs to clone for this day.")
+        );
+    }
+
+    #[tokio::test]
+    async fn clone_handler_redirects_to_the_target_without_htmx() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = clone_day(
+            State(state_with(todos)),
+            HeaderMap::new(),
+            Bytes::from_static(b"source=2026-11-26&target=2026-12-01"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::LOCATION)
+                .unwrap(),
+            "/day/2026-12-01"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::SET_COOKIE)
+                .unwrap(),
+            "todoers_day=2026-12-01; Path=/; SameSite=Lax"
+        );
+    }
 }

@@ -65,6 +65,15 @@ Add a row beyond the current six.
 - **Response**: `200` with a new row fragment for priority `max(existing) + 1`, inserted after the last row.
 - **Effect**: Creates a placeholder row (no hash until a description is entered).
 
+### POST `/todos/clone`
+
+Clone the source day's TODOs onto a target date.
+
+- **Form fields**: `source` and `target`, both `YYYY-MM-DD` calendar dates.
+- **HTMX trigger**: submit on the "Clone day" form; the response replaces `#day-main` and updates the navigation out of band.
+- **Response**: `200` with the full Todos view for the target date (date, weekday, rows and date picker) plus a confirmation message with the number of cloned TODOs and the target date; `400` if a date is invalid or the source day has no recorded TODOs.
+- **Effect**: Reads `todo:YYYYMMDD:priority:N` for the source day and writes new hashes for the target day. Each copy keeps `todo`, `priority` and `category`; `weekday` is recomputed from the target date and `is_done` is forced to `false`. The source day is unchanged. When the target day is empty, source priorities are preserved; otherwise the copies continue after the target day's highest existing priority, so no stored TODO is overwritten. Cloning is not deduplicated. The selected day, the date picker and the remembered-day cookie follow the target date.
+
 ### POST `/categories`
 
 Add a category to the shared catalog.

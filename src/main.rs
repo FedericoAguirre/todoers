@@ -2,6 +2,7 @@ mod config;
 mod controllers;
 mod data;
 mod models;
+mod services;
 mod views;
 
 use std::sync::Arc;
@@ -47,6 +48,7 @@ async fn main() {
             "/day/{date}/todos",
             post(controllers::day_controller::add_row),
         )
+        .route("/todos/clone", post(controllers::day_controller::clone_day))
         .route(
             "/todos/{date}/{priority}/description",
             patch(controllers::todo_controller::description),
