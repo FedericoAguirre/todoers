@@ -140,6 +140,25 @@ mod tests {
     }
 
     #[test]
+    fn a_day_with_only_empty_descriptions_reports_zero_progress() {
+        let todos = vec![
+            Todo::new("2026-11-26", "", 1, false, "").unwrap(),
+            Todo::new("2026-11-26", "   ", 2, true, "").unwrap(),
+        ];
+
+        let progress = Progress::from_todos(&todos);
+        assert_eq!(
+            progress,
+            Progress {
+                total: 0,
+                completed: 0,
+                pending: 0,
+            }
+        );
+        assert_eq!(progress.percent(), 0);
+    }
+
+    #[test]
     fn empty_day_reports_zero_progress() {
         let progress = Progress::from_todos(&[]);
         assert_eq!(

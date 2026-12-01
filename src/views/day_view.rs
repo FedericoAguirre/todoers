@@ -217,8 +217,9 @@ mod tests {
     fn shows_zero_progress_on_a_day_without_todos() {
         let categories = vec!["Shopping".to_string()];
         let body = render_main("2026-11-26", &[], &categories, false, None);
-        assert!(body.contains("progress-gadget is-empty"));
+        assert!(body.contains("progress-percent is-empty"));
         assert!(body.contains("aria-label=\"0 percent complete\""));
+        assert!(body.contains("aria-live=\"polite\""));
     }
 
     #[test]

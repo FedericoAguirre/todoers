@@ -159,16 +159,18 @@ body {
 /* Progress gadget: server-rendered figures and a completion ring. The single
    accent color above is the focal point; no extra colors are introduced. */
 .progress-gadget {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2rem;
   margin: 0 0 1.5rem;
-  padding: 1.5rem 1.75rem;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: calc(var(--radius) * 2);
   box-shadow: 0 18px 40px -32px rgba(15, 23, 42, 0.55);
+}
+.progress-gadget-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2rem;
+  padding: 1.5rem 1.75rem;
 }
 .progress-ring { position: relative; flex: 0 0 auto; width: 9rem; height: 9rem; }
 .progress-ring svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
@@ -184,7 +186,7 @@ body {
 }
 .progress-percent-sign { font-size: 1.1rem; }
 .progress-percent-value { display: inline-flex; align-items: baseline; }
-.progress-gadget.is-empty .progress-percent { color: var(--color-muted); }
+.progress-percent.is-empty { color: var(--color-muted); }
 .progress-stats { display: flex; flex-wrap: wrap; gap: 2.25rem; margin: 0; }
 .progress-stat { display: flex; flex-direction: column-reverse; gap: 0.3rem; }
 .progress-stat dt {
@@ -208,7 +210,7 @@ body {
   .clone-form { align-items: stretch; }
   .clone-form label, .clone-form input[type="date"] { flex-basis: 100%; }
   .clone-form .button { margin-top: 0; }
-  .progress-gadget { flex-direction: column; align-items: stretch; gap: 1.25rem; padding: 1.25rem; }
+  .progress-gadget-body { flex-direction: column; align-items: stretch; gap: 1.25rem; padding: 1.25rem; }
   .progress-ring { align-self: center; width: 8rem; height: 8rem; }
   .progress-percent { font-size: 2rem; }
   .progress-stats { justify-content: space-between; gap: 1rem; }

@@ -13,8 +13,8 @@ pub fn render(date: &str, progress: &Progress) -> String {
     render_with(date, progress, false)
 }
 
-/// The same gadget as an out-of-band swap so toggling `is_done` refreshes the
-/// counts without a full page reload.
+/// The gadget's statistics as an out-of-band swap. The section and its
+/// `aria-live` body stay in the DOM so screen readers announce count changes.
 pub fn render_oob(date: &str, progress: &Progress) -> String {
     render_with(date, progress, true)
 }
@@ -23,49 +23,56 @@ fn render_with(date: &str, progress: &Progress, oob: bool) -> String {
     let percent = progress.percent();
     let circumference = ring_circumference();
     let offset = circumference * (1.0 - percent as f64 / 100.0);
-    let oob_attribute = if oob {
-        " hx-swap-oob=\"outerHTML\""
-    } else {
-        ""
-    };
     let empty_class = if progress.total == 0 { " is-empty" } else { "" };
-
-    format!(
-        r##"<section id="progress-gadget" class="progress-gadget{empty_class}" aria-labelledby="progress-heading"{oob_attribute}>
-  <h2 id="progress-heading" class="sr-only">Progress for <time datetime="{date}">{date}</time></h2>
-  <div class="progress-ring" role="img" aria-label="{percent} percent complete">
-    <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-      <circle class="progress-ring-track" cx="60" cy="60" r="52"></circle>
-      <circle class="progress-ring-fill" cx="60" cy="60" r="52"
-        stroke-dasharray="{circumference:.2}" stroke-dashoffset="{offset:.2}"></circle>
-    </svg>
-    <span class="progress-percent" aria-hidden="true"><span class="progress-percent-value">{percent}<span class="progress-percent-sign">%</span></span></span>
-  </div>
-  <dl class="progress-stats">
-    <div class="progress-stat">
-      <dt>Total</dt>
-      <dd>{total}</dd>
+    let body = format!(
+        r##"
+    <div class="progress-ring" role="img" aria-label="{percent} percent complete">
+      <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+        <circle class="progress-ring-track" cx="60" cy="60" r="52"></circle>
+        <circle class="progress-ring-fill" cx="60" cy="60" r="52"
+          stroke-dasharray="{circumference:.2}" stroke-dashoffset="{offset:.2}"></circle>
+      </svg>
+      <span class="progress-percent{empty_class}" aria-hidden="true"><span class="progress-percent-value">{percent}<span class="progress-percent-sign">%</span></span></span>
     </div>
-    <div class="progress-stat progress-stat-done">
-      <dt>Completed</dt>
-      <dd>{completed}</dd>
-    </div>
-    <div class="progress-stat progress-stat-pending">
-      <dt>Pending</dt>
-      <dd>{pending}</dd>
-    </div>
-  </dl>
-</section>"##,
-        date = escape(date),
+    <dl class="progress-stats">
+      <div class="progress-stat">
+        <dt>Total</dt>
+        <dd>{total}</dd>
+      </div>
+      <div class="progress-stat progress-stat-done">
+        <dt>Completed</dt>
+        <dd>{completed}</dd>
+      </div>
+      <div class="progress-stat progress-stat-pending">
+        <dt>Pending</dt>
+        <dd>{pending}</dd>
+      </div>
+    </dl>
+  "##,
         percent = percent,
         circumference = circumference,
         offset = offset,
+        empty_class = empty_class,
         total = progress.total,
         completed = progress.completed,
         pending = progress.pending,
-        empty_class = empty_class,
-        oob_attribute = oob_attribute,
-    )
+    );
+
+    if oob {
+        format!(
+            r##"<div id="progress-gadget-body" hx-swap-oob="innerHTML">{body}</div>"##,
+            body = body,
+        )
+    } else {
+        format!(
+            r##"<section id="progress-gadget" class="progress-gadget" aria-labelledby="progress-heading">
+  <h2 id="progress-heading" class="sr-only">Progress for <time datetime="{date}">{date}</time></h2>
+  <div id="progress-gadget-body" class="progress-gadget-body" aria-live="polite" aria-atomic="true">{body}</div>
+</section>"##,
+            date = escape(date),
+            body = body,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -82,6 +89,8 @@ mod tests {
         let markup = render("2026-11-26", &progress);
 
         assert!(markup.contains("id=\"progress-gadget\""));
+        assert!(markup.contains("id=\"progress-gadget-body\""));
+        assert!(markup.contains("aria-live=\"polite\""));
         assert!(markup.contains("<dt>Total</dt>"));
         assert!(markup.contains("<dd>4</dd>"));
         assert!(markup.contains("<dt>Completed</dt>"));
@@ -100,10 +109,24 @@ mod tests {
         let progress = Progress::from_todos(&[]);
         let markup = render("2026-11-26", &progress);
 
-        assert!(markup.contains("progress-gadget is-empty"));
+        assert!(markup.contains("progress-percent is-empty"));
         assert!(markup.contains("aria-label=\"0 percent complete\""));
         assert!(markup.contains("<dd>0</dd>"));
         assert!(markup.contains("stroke-dashoffset=\"326.73\""));
+    }
+
+    #[test]
+    fn renders_a_full_ring_for_a_single_completed_todo() {
+        let progress = Progress {
+            total: 1,
+            completed: 1,
+            pending: 0,
+        };
+        let markup = render("2026-11-26", &progress);
+
+        assert!(markup.contains("aria-label=\"100 percent complete\""));
+        assert!(markup.contains("<dd>1</dd>"));
+        assert!(markup.contains("stroke-dashoffset=\"0.00\""));
     }
 
     #[test]
@@ -115,8 +138,9 @@ mod tests {
         };
         let markup = render_oob("2026-11-26", &progress);
 
-        assert!(markup.contains("id=\"progress-gadget\""));
-        assert!(markup.contains("hx-swap-oob=\"outerHTML\""));
+        assert!(markup.contains("id=\"progress-gadget-body\""));
+        assert!(markup.contains("hx-swap-oob=\"innerHTML\""));
         assert!(markup.contains("aria-label=\"50 percent complete\""));
+        assert!(!markup.contains("<section"));
     }
 }

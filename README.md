@@ -52,7 +52,7 @@ Use the date picker in the page header to filter to any day — past or future. 
 
 Below the TODO list, the **Clone day** control copies the selected day's TODOs to another date chosen with a date picker. Each copy keeps its description, priority and category, recomputes the weekday for the target date and starts with `is_done = false`. The source day is untouched; on a target day that already has TODOs the copies are appended after the highest existing priority, so nothing is overwritten. The clone is not deduplicated: running it twice creates two copies, and the confirmation message reports the number of TODOs cloned and the target date. After cloning, the view and the date picker follow the target date. The control is disabled with an explanation when the selected day has no TODOs.
 
-Above the TODO list, the **progress gadget** shows the selected day's total, completed and pending TODOs next to a completion ring with the percentage in the middle. The counts are computed on the server from the day's recorded TODOs, and checking or unchecking a row refreshes the gadget immediately through an HTMX out-of-band swap — no full page reload. A day with no recorded TODOs shows zeros and an empty ring instead of an error.
+Above the TODO list, the **progress gadget** shows the selected day's total, completed and pending TODOs next to a completion ring with the percentage in the middle. The counts are computed on the server from the day's recorded TODOs, and adding, clearing or completing a TODO refreshes the gadget immediately through an HTMX out-of-band swap — no full page reload. The gadget's live region announces count changes to screen readers. A day with no recorded TODOs shows zeros and an empty ring instead of an error.
 
 The navigation menu is rendered on both pages. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
 
@@ -100,7 +100,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
    ```
 
    The day view shows the task with priority 1, an unchecked box, weekday 4, and Shopping pre-selected.
-8. **Progress gadget** — open a day with recorded TODOs and confirm the gadget above the list shows the total, completed and pending counts plus the completion ring and percentage. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
+8. **Progress gadget** — open a day with recorded TODOs and confirm the gadget above the list shows the total, completed and pending counts plus the completion ring and percentage. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Add a description to an empty row and confirm the total increases immediately; clear it and confirm the total drops. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
 
 ### Verify persistence directly in Redis
 
