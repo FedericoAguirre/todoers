@@ -162,7 +162,9 @@ mod tests {
         assert!(body.contains("hx-swap-oob=\"innerHTML\""));
         assert!(body.contains("aria-label=\"50 percent complete\""));
         assert!(body.contains("<dt>Completed</dt>"));
-        assert!(body.contains("<dd>1</dd>"));
+        assert!(body.contains(
+            "<dd><span class=\"progress-check\" aria-hidden=\"true\">&#10003;</span>1</dd>"
+        ));
     }
 
     #[tokio::test]
@@ -263,6 +265,8 @@ mod tests {
         let body = body_text(second).await;
         assert!(body.contains("aria-label=\"0 percent complete\""));
         assert!(body.contains("<dt>Completed</dt>"));
-        assert!(body.contains("<dd>0</dd>"));
+        assert!(body.contains(
+            "<dd><span class=\"progress-check\" aria-hidden=\"true\">&#10003;</span>0</dd>"
+        ));
     }
 }

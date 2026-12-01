@@ -41,7 +41,7 @@ fn render_with(date: &str, progress: &Progress, oob: bool) -> String {
       </div>
       <div class="progress-stat progress-stat-done">
         <dt>Completed</dt>
-        <dd>{completed}</dd>
+        <dd><span class="progress-check" aria-hidden="true">&#10003;</span>{completed}</dd>
       </div>
       <div class="progress-stat progress-stat-pending">
         <dt>Pending</dt>
@@ -94,7 +94,9 @@ mod tests {
         assert!(markup.contains("<dt>Total</dt>"));
         assert!(markup.contains("<dd>4</dd>"));
         assert!(markup.contains("<dt>Completed</dt>"));
-        assert!(markup.contains("<dd>3</dd>"));
+        assert!(markup.contains(
+            "<dd><span class=\"progress-check\" aria-hidden=\"true\">&#10003;</span>3</dd>"
+        ));
         assert!(markup.contains("<dt>Pending</dt>"));
         assert!(markup.contains("<dd>1</dd>"));
         assert!(markup.contains("aria-label=\"75 percent complete\""));
@@ -102,6 +104,20 @@ mod tests {
         assert!(markup.contains("stroke-dasharray=\"326.73\""));
         assert!(markup.contains("stroke-dashoffset=\"81.68\""));
         assert!(!markup.contains("hx-swap-oob"));
+    }
+
+    #[test]
+    fn marks_completed_with_a_non_color_cue() {
+        let progress = Progress {
+            total: 2,
+            completed: 1,
+            pending: 1,
+        };
+        let markup = render("2026-11-26", &progress);
+
+        assert!(
+            markup.contains("<span class=\"progress-check\" aria-hidden=\"true\">&#10003;</span>")
+        );
     }
 
     #[test]
@@ -125,7 +141,9 @@ mod tests {
         let markup = render("2026-11-26", &progress);
 
         assert!(markup.contains("aria-label=\"100 percent complete\""));
-        assert!(markup.contains("<dd>1</dd>"));
+        assert!(markup.contains(
+            "<dd><span class=\"progress-check\" aria-hidden=\"true\">&#10003;</span>1</dd>"
+        ));
         assert!(markup.contains("stroke-dashoffset=\"0.00\""));
     }
 

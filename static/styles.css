@@ -9,7 +9,6 @@
   --color-border: #cbd5e1;
   --color-accent: #1d4ed8;
   --color-accent-dark: #1e40af;
-  --color-success: #15803d;
   --color-danger: #b91c1c;
   --color-danger-dark: #991b1b;
   --radius: 0.5rem;
@@ -158,8 +157,9 @@ body {
   padding: 0.5rem 0.75rem; border-radius: var(--radius); }
 
 /* Progress gadget: server-rendered figures and a completion ring. The accent
-   color is the focal point; completed and pending reuse the semantic status
-   tokens defined above. */
+   color is the focal point; the figures stay neutral and Completed carries a
+   check glyph so the states do not rely on color alone. The larger radius and
+   soft shadow are intentional: the gadget is the hero card on this page. */
 .progress-gadget {
   margin: 0 0 1.5rem;
   background: var(--color-surface);
@@ -199,8 +199,10 @@ body {
   margin: 0; color: var(--color-text); font-size: 2rem; font-weight: 800;
   line-height: 1; font-variant-numeric: tabular-nums;
 }
-.progress-stat-done dd { color: var(--color-success); }
-.progress-stat-pending dd { color: var(--color-danger); }
+.progress-check {
+  color: var(--color-muted); font-size: 0.7em; font-weight: 700;
+  margin-right: 0.25rem; vertical-align: 0.08em;
+}
 
 @media (max-width: 640px) {
   .todo-row { grid-template-columns: 2.5rem minmax(0, 1fr) 2rem; }
