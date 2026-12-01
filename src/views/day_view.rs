@@ -3,8 +3,10 @@ use chrono::{Datelike, NaiveDate};
 
 use super::html::escape;
 use super::nav_view::Active;
+use super::progress_view;
 use super::todo_row_view::render_row;
 use crate::models::todo::Todo;
+use crate::services::todo_service::Progress;
 
 /// Render the complete page for one selected day.
 pub fn render(
@@ -67,6 +69,8 @@ pub fn render_main(
         .map(|text| format!("<p class=\"notice\" role=\"alert\">{}</p>", escape(text)))
         .unwrap_or_default();
     let clone_control = clone_control(date, &next_day, has_recorded);
+    let progress = Progress::from_todos(todos);
+    let gadget = progress_view::render(date, &progress);
 
     format!(
         r##"<main id="day-main" class="page">
@@ -90,6 +94,7 @@ pub fn render_main(
   </nav>
   {notice}
   {message_markup}
+  {gadget}
   <form id="todo-form" class="todo-form" aria-label="TODOs for {date}">
     <ol id="todo-list" class="todo-list">{rows}</ol>
     <button type="button" id="add-row"
@@ -106,6 +111,7 @@ pub fn render_main(
         next_day = next_day,
         notice = notice,
         message_markup = message_markup,
+        gadget = gadget,
         rows = rows,
         clone_control = clone_control,
     )
@@ -188,6 +194,32 @@ mod tests {
         assert!(!filled.contains("disabled"));
         assert!(filled.contains("hx-post=\"/todos/clone\""));
         assert!(filled.contains("hx-target=\"#day-main\""));
+    }
+
+    #[test]
+    fn renders_the_progress_gadget_above_the_todo_list() {
+        let categories = vec!["Shopping".to_string()];
+        let todos = vec![
+            Todo::new("2026-11-26", "Buy supplies", 1, true, "Shopping").unwrap(),
+            Todo::new("2026-11-26", "Clean desk", 2, false, "").unwrap(),
+        ];
+        let body = render_main("2026-11-26", &todos, &categories, true, None);
+
+        let gadget = body.find("id=\"progress-gadget\"").unwrap();
+        let list = body.find("id=\"todo-list\"").unwrap();
+        assert!(gadget < list);
+        assert!(body.contains("aria-label=\"50 percent complete\""));
+        assert!(body.contains("<dt>Total</dt>"));
+        assert!(body.contains("<dd>2</dd>"));
+    }
+
+    #[test]
+    fn shows_zero_progress_on_a_day_without_todos() {
+        let categories = vec!["Shopping".to_string()];
+        let body = render_main("2026-11-26", &[], &categories, false, None);
+        assert!(body.contains("progress-percent is-empty"));
+        assert!(body.contains("aria-label=\"0 percent complete\""));
+        assert!(body.contains("aria-live=\"polite\""));
     }
 
     #[test]

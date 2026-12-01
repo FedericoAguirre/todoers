@@ -3,6 +3,35 @@ use chrono::NaiveDate;
 use crate::data::traits::TodoRepository;
 use crate::models::todo::Todo;
 
+/// Server-side progress counts for one day's TODOs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub total: usize,
+    pub completed: usize,
+    pub pending: usize,
+}
+
+impl Progress {
+    /// Count only recorded TODOs; empty placeholder rows are not tasks.
+    pub fn from_todos(todos: &[Todo]) -> Self {
+        let recorded: Vec<&Todo> = todos.iter().filter(|todo| todo.has_description()).collect();
+        let total = recorded.len();
+        let completed = recorded.iter().filter(|todo| todo.is_done).count();
+        Self {
+            total,
+            completed,
+            pending: total - completed,
+        }
+    }
+
+    /// Whole-number completion percentage. A day with no TODOs is 0%.
+    ///
+    /// The value is floored so the ring only reads 100% once every TODO is done.
+    pub fn percent(&self) -> u32 {
+        (self.completed * 100).checked_div(self.total).unwrap_or(0) as u32
+    }
+}
+
 /// Result of cloning one day's TODOs onto another day.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloneOutcome {
@@ -87,6 +116,77 @@ mod tests {
 
     async fn seed(repository: &MemoryTodoRepository, todo: Todo) {
         repository.save(&todo).await.unwrap();
+    }
+
+    #[test]
+    fn counts_only_recorded_todos() {
+        let todos = vec![
+            Todo::new("2026-11-26", "Buy supplies", 1, true, "").unwrap(),
+            Todo::new("2026-11-26", "Clean desk", 2, false, "").unwrap(),
+            Todo::new("2026-11-26", "", 3, true, "").unwrap(),
+            Todo::new("2026-11-26", "   ", 4, false, "").unwrap(),
+        ];
+
+        let progress = Progress::from_todos(&todos);
+        assert_eq!(
+            progress,
+            Progress {
+                total: 2,
+                completed: 1,
+                pending: 1,
+            }
+        );
+        assert_eq!(progress.percent(), 50);
+    }
+
+    #[test]
+    fn a_day_with_only_empty_descriptions_reports_zero_progress() {
+        let todos = vec![
+            Todo::new("2026-11-26", "", 1, false, "").unwrap(),
+            Todo::new("2026-11-26", "   ", 2, true, "").unwrap(),
+        ];
+
+        let progress = Progress::from_todos(&todos);
+        assert_eq!(
+            progress,
+            Progress {
+                total: 0,
+                completed: 0,
+                pending: 0,
+            }
+        );
+        assert_eq!(progress.percent(), 0);
+    }
+
+    #[test]
+    fn empty_day_reports_zero_progress() {
+        let progress = Progress::from_todos(&[]);
+        assert_eq!(
+            progress,
+            Progress {
+                total: 0,
+                completed: 0,
+                pending: 0,
+            }
+        );
+        assert_eq!(progress.percent(), 0);
+    }
+
+    #[test]
+    fn percentage_is_whole_and_reaches_one_hundred_only_when_all_done() {
+        let partial = Progress {
+            total: 3,
+            completed: 2,
+            pending: 1,
+        };
+        assert_eq!(partial.percent(), 66);
+
+        let done = Progress {
+            total: 3,
+            completed: 3,
+            pending: 0,
+        };
+        assert_eq!(done.percent(), 100);
     }
 
     #[tokio::test]
