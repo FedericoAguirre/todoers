@@ -71,6 +71,33 @@ These resolutions are binding and are reflected in Sections 1.4, 2, 3, 4, 8, and
 - Model: DeepSeek V4.1 Flash Free
 - Notes: Product Owner review of contradictions and blocking decisions; specification only, no code.
 
+### 0.3 Product Owner Interaction — Sr Software Architect Refinement (2026-12-03)
+
+Acting as Sr Software Architect, I reviewed the implementation consequences of the refined requirements and asked the Product Owner to decide nine implementation or contradiction points. Section 7 is the binding technical specification that resulted.
+
+| Question | Decision |
+| :-- | :-- |
+| Range read | `SCAN` + pipelined `HGETALL`; no index and no schema change. |
+| Read failure | A fallible read maps to an accessible 503 page with a retry link; never silent zeros. |
+| Trend rendering | Server-rendered SVG, downloadable as a standalone image file. |
+| Repository boundary | Extend the existing `TodoRepository` with one whole-history read. |
+| HTMX period change | Same `/reports` handler; an `hx-request` returns the body fragment. |
+| Caching | None; recompute per request. |
+| Streak read | Whole-history scan, exact streak, no artificial cap. |
+| SVG contents | Chart plus a summary caption and `<title>`/`<desc>` metadata. |
+| Export non-goal | The non-goal becomes "no data export"; chart image download is in scope. |
+
+These resolutions are reflected in Sections 1.4, 1.5, 3, 6, 7, 8, 9, 11, 13, and 15. `AGENTS.md` and `README.md` are updated in the same change so the chart-export rule and the new route are part of the project record.
+
+**Timing record (technical specification only, no production code):**
+- Feature: `005_reporting_module_spec_architect_refinement`
+- Start: 2026-12-03 14:36:30
+- End: 2026-12-03 14:54:26
+- Elapsed: 18 minutes (17m 56s)
+- Estimate: 25 minutes
+- Model: DeepSeek V4.1 Flash Free
+- Notes: Sr Software Architect review; implementation decisions, technical specification, and doc updates.
+
 ---
 
 ## 1. Business Analyst Interaction — 7 W Framework
@@ -87,7 +114,7 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
 | **Where** | Where does it live? | Inside the existing server-rendered app, at `GET /reports`, reachable from the shared menu. Responsive down to 360 px, using the existing single stylesheet and accent tokens. |
 | **Why** | Why does the user need it? What decision does it enable? | To close the feedback loop: see whether the week/month/quarter/year is on track, notice trends, weak weekdays, and neglected categories, and adjust planning. It must inform, not judge or gamify. |
 | **Which** | Which data, metrics, and rules are authoritative? | Only recorded TODO hashes (`todo:YYYYMMDD:priority:N`). Completion is `is_done = true` for the TODO's planned date. Future-dated TODOs are reported separately and excluded from the rate. Stored categories are authoritative; empty means "Uncategorized". |
-| **How** | How is it delivered under this project's constraints? | Strict MVC (`Route → Controller → Service → Repository`), server-side aggregation, HTMX for period changes, no client-side router, no chart library, no new crate expected, one stylesheet, accessible native HTML forms. |
+| **How** | How is it delivered under this project's constraints? | Strict MVC (`Route → Controller → Service → Repository`), server-side aggregation, HTMX for period changes, a server-rendered SVG chart with a downloadable image file, no client-side router, no chart library, no new crate, one stylesheet, accessible native HTML forms. |
 
 ### 1.2 W1 — Who
 
@@ -112,7 +139,7 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
   - **Separate accounting of future-dated TODOs** ("planned ahead") so they never deflate the performance rate.
   - **Empty and invalid states** that render safely with no data.
   - **Navigation entry** and active-state highlighting.
-- **Out of scope**: editing TODOs from the report, goals/targets, reminders, notifications, exports, scheduled reports, time tracking, historical snapshots, gamification badges, multi-user comparison, a single-day report, and an arbitrary custom range. See Section 9.
+- **Out of scope**: editing TODOs from the report, goals/targets, reminders, notifications, data exports (CSV/PDF), scheduled reports, time tracking, historical snapshots, gamification badges, multi-user comparison, a single-day report, and an arbitrary custom range. Downloading the trend chart as an image is in scope. See Sections 7.8 and 9.
 - **Deliverable of this phase**: this requirements document only.
 
 ### 1.4 W3 — When
@@ -180,12 +207,12 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
 ### 1.8 W7 — How
 
 - **Architecture**: strict MVC, unchanged. `Route/Axum handler → Reports controller → Reporting service → Repository`. No Redis command in the controller or the template. Aggregation happens in the service; the repository only fetches TODOs for a date range.
-- **Data access**: add a range query to the persistence boundary, for example `list_between(start, end)`, implemented for both the Redis and in-memory repositories. The Redis implementation scans key names with `SCAN` (never `KEYS` on the Pi), parses the date from `todo:YYYYMMDD:priority:N`, ignores malformed keys, and filters inclusively. No new index key and no write-path change, so existing data works immediately.
+- **Data access**: add one whole-history read to the persistence boundary, `list_all()` returning `Result<Vec<Todo>, RepositoryError>`, implemented for both the Redis and in-memory repositories. The Redis implementation scans key names with `SCAN` (never `KEYS` on the Pi), parses the date from `todo:YYYYMMDD:priority:N`, deduplicates keys, ignores malformed keys, and fetches hashes in pipelined batches. The service filters the selected period, both baselines, and the streak in memory. No new index key and no write-path change, so existing data works immediately.
 - **One bounded read per request**: the selected window and both comparison baselines overlap. The service computes the earliest start and latest end, asks the repository once, and buckets the result for the selected period and each baseline. No per-baseline scan.
-- **Why not an index**: the app is single-user and small. A year report with both baselines spans at most about three calendar years (roughly 6,500 hashes at six TODOs per day). An index would need migration/backfill and would add a write on every save, which is a bigger risk than a bounded scan. Revisit only if measured performance fails the target.
+- **Why not an index**: the app is single-user and small. A year report with both baselines and an exact global streak reads the recorded history in one keyspace scan (roughly 6,500 hashes at six TODOs per day for three years). An index would need migration/backfill and would add a write on every save, which is a bigger risk than the scan. Revisit only if measured performance fails the target (Section 7.12).
 - **Caching**: none. Compute per request. Target ≤ 350 ms for a year report with both baselines on the Raspberry Pi.
-- **Frontend**: server-rendered HTML and one small ES module for the period controls if needed; no inline handlers, no chart library. Visuals are HTML/CSS/SVG in the single stylesheet, reusing the progress-gadget accent tokens. Bars have text equivalents, tables have captions and scoped headers, and the rate is announced as text. No information relies on color alone.
-- **Testing**: unit tests for the metric rules (Section 4), period boundaries, comparison matching, streak, and the range query; handler tests for defaults, normalization, invalid dates, empty states, and fragment output; manual accessibility and 360 px checks; UAT on macOS and the happy path on the Pi.
+- **Frontend**: server-rendered HTML; HTMX handles the period change and no inline handlers are used, so no new JavaScript module is required. No chart library. The trend is a server-rendered SVG built once by `report_chart_view` and reused for the downloadable file, with a text-equivalent data table. Bars have text equivalents, tables have captions and scoped headers, and the rate is announced as text. No information relies on color alone.
+- **Testing**: unit tests for the metric rules (Section 4), period boundaries, comparison matching, streak, and the whole-history scan; handler tests for defaults, normalization, invalid dates, empty states, fragment output, the 503 path, and the SVG export headers; manual accessibility and 360 px checks; UAT on macOS and the happy path on the Pi (Section 7.11).
 - **New crates**: none expected. `chrono` already covers date math, including quarters. Any new crate needs its written justification in the PR.
 - **Documentation**: `README.md` and `AGENTS.md` updated in the same change, as required by the definition of done.
 
@@ -261,6 +288,7 @@ As the App User, I want a trend inside the period and a weekday pattern, so that
 5. **Given** days with no records, **When** the trend and detail render, **Then** they are not presented as 0% failures; the report states how many elapsed days had no records.
 6. **Given** a period with evaluated TODOs, **When** the weekday pattern renders, **Then** each weekday present is shown, Monday to Sunday, with planned, completed, and rate.
 7. **Given** a screen reader or keyboard user, **When** they navigate the trend and weekday pattern, **Then** no information requires hover, pointer input, or color discrimination.
+8. **Given** a rendered trend, **When** the user activates "Download chart (SVG)", **Then** a self-contained SVG file is saved with the period label, the completion rate, and accessible title and description text, and it contains no TODO descriptions.
 
 ### User Story 4 (Build order 4) — Know whether I am improving and how consistent I am
 
@@ -299,6 +327,7 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 5. **Given** a viewport of 360 px, **When** the report renders, **Then** no horizontal scrolling is required and all content is readable.
 6. **Given** keyboard-only navigation, **When** the user changes the period, **Then** every control is reachable and operable with a visible focus indicator.
 7. **Given** a screen reader, **When** the summary renders, **Then** the completion rate is announced as text and tables have captions and scoped headers.
+8. **Given** the data store cannot be read, **When** the report is requested, **Then** an accessible 503 page explains the problem and offers a retry link, and no zeros or partial figures are shown.
 
 ---
 
@@ -359,8 +388,10 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 - **FR-042**: Reports MUST be computed on request from the current stored state; no caching or historical snapshot is required.
 - **FR-043**: The report MUST be read-only and MUST NOT write to Redis.
 - **FR-044**: The range query MUST use `SCAN` or an equivalent incremental iteration and MUST NOT use `KEYS` in production paths.
-- **FR-045**: The selected window and both comparison baselines MUST be fetched in a single bounded range read per request.
+- **FR-045**: The report MUST read the recorded TODO history with a single keyspace `SCAN` pass per request and MUST derive the selected window, both baselines, and the streak from that one read.
 - **FR-046**: A user-created category named "Uncategorized" (case-insensitive) MUST be merged into the synthetic Uncategorized bucket, with an accessible footnote explaining that the bucket includes a real category of that name.
+- **FR-047**: The trend chart MUST be downloadable as a standalone SVG file that includes the period label, the overall completion rate, and accessible `<title>`/`<desc>` metadata.
+- **FR-048**: When the stored data cannot be read, the report MUST return HTTP 503 with an accessible explanation and a retry link, never zeros, a partial report, or a panic.
 
 ---
 
@@ -466,27 +497,204 @@ These findings constrain what "performance" can mean and must be reflected in th
 
 ## 6. Non-Functional Requirements
 
-- **NFR-001 — Performance**: a year report with both baselines (up to about three years of data, roughly 6,500 hashes) MUST render in ≤ 350 ms on the Raspberry Pi (excluding network), using a single bounded scan.
-- **NFR-002 — Reliability**: no input (missing/unknown period, malformed date, empty database, malformed keys, future-only period) may produce a 5xx response or a panic.
+- **NFR-001 — Performance**: a year report with both baselines (up to about three years of data, roughly 6,500 hashes) MUST render in ≤ 350 ms on the Raspberry Pi (excluding network), using one `SCAN` pass with batched pipelined reads and no per-key round trip.
+- **NFR-002 — Reliability**: no user input (missing/unknown period, malformed date, empty database, malformed keys, future-only period) may produce a 5xx response or a panic. A data-store failure is the only sanctioned 5xx and MUST be the documented 503 page with a retry link.
 - **NFR-003 — Accessibility**: WCAG 2.1 AA for contrast, focus, labels, and non-color-dependent meaning; verified at 360 px and keyboard-only.
 - **NFR-004 — Consistency**: reuse the existing layout, nav, stylesheet, accent tokens, and HTMX patterns; no second design system and no chart dependency.
 - **NFR-005 — Maintainability**: strict MVC, one service responsible for period resolution and metric computation, repository isolated from presentation, unit tests for every formula in Section 4.
 - **NFR-006 — Privacy**: no external analytics, no third-party requests, no data leaves the server.
 - **NFR-007 — Portability**: must build for `armv6l` and `x86_64`; no dependency that breaks the Pi cross-compilation.
-- **NFR-008 — Documentation**: README and AGENTS.md updated in the same change with the new route, period rules, comparison rule, streak rule, and manual test steps.
+- **NFR-008 — Documentation**: README and AGENTS.md updated in the same change with the new routes, period rules, comparison rule, streak rule, chart-export rule, and manual test steps.
+- **NFR-009 — Export safety**: the SVG download MUST be self-contained (no scripts, no external references, no TODO descriptions), served as `image/svg+xml` with `nosniff`, and MUST NOT expose any capability beyond the report page.
 
 ---
 
-## 7. Architecture Notes (for planning, non-binding on implementation details)
+## 7. Technical Specification (Sr Software Architect, 2026-12-03)
 
-- **Route**: `GET /reports` (full page) and the same handler returning the report-body fragment when the request is an HTMX request. Validate `period` and `date` at the controller boundary.
-- **Controller**: parse and normalize the period and reference date; delegate to the reporting service; choose full page or fragment; never touch Redis.
-- **Service**: resolve the selected period and both comparison windows, compute the single range read, then bucket TODOs into the selected window, previous equivalent window, and same-period-last-year window. Compute all Section 4 metrics, including streak, weekday pattern, and trend buckets. All rounding and grouping live here.
-- **Repository**: add a range read to the persistence boundary, for example `list_between(start, end) -> Vec<Todo>`, implemented by both Redis and in-memory repositories. Redis implementation uses `SCAN MATCH todo:*:priority:* COUNT 100`, parses `YYYYMMDD` from the key, ignores malformed keys, deduplicates hashes already seen, and filters inclusively. Unit-test key parsing and filtering.
-- **Period helper**: a single quarter/period resolver used by the service and tests, so the UI, the report, and the baselines cannot disagree. Handle Feb 29 shifts defensively rather than relying on a panic-free `with_year`.
-- **Views**: a `reports_view` (page shell, period form, summary card, comparison block, streak, category table, trend, weekday table, detail table) plus reusable summary/trend partials. No per-page stylesheet; add the needed rules to the single stylesheet and accent tokens.
-- **Nav**: extend `Active` with `Reports` and render the third link; update nav tests.
-- **Tests**: service tests for every formula and boundary (Monday/Sunday, months, quarters, years, leap day 2028-02-29, Feb 29 comparison shift, future-only `E`, empty baselines, streak cases, bucket clipping); repository tests for scan parsing and filtering; handler tests for defaults, normalization, invalid dates, empty state, fragment vs full page, and nav active state.
+This section is binding on implementation. It replaces the earlier "architecture notes" sketch. Where it disagrees with a draft bullet elsewhere, this section wins unless a Product Owner decision supersedes it.
+
+### 7.1 Stack and dependency decisions
+
+**No new crate is added.** Everything required already exists in `Cargo.toml`:
+
+| Concern | Choice already in the tree | Why it is sufficient |
+| :-- | :-- | :-- |
+| HTTP, routing, extractors, responses | `axum` 0.8 | `RawQuery`, `State`, `HeaderMap`, `Html`, `IntoResponse`, and custom headers cover both HTML and SVG responses. |
+| Async runtime | `tokio` 1 | Standard server runtime; no new scheduler or worker pool is needed. |
+| Key iteration and batched reads | `redis` 0.32 (`tokio-comp`) | `SCAN` via `cmd` plus `redis::pipe()` gives one-pass iteration and one round trip per batch. |
+| Date math and weekdays | `chrono` 0.4 | `NaiveDate`, `Datelike`, `Months`, `Weekday` cover windows, quarters, and leap-day shifts. |
+| Repository abstraction | `async-trait` 0.1 | One new async method on the existing trait; no new pattern. |
+| HTML/SVG rendering | existing `format!` + `views::html::escape` | The project already renders server-side HTML and an inline SVG ring this way. |
+| Chart library | **Rejected** | A JS or Rust chart crate adds weight, breaks the Pi/32-bit story, and cannot beat a server-rendered SVG for accessibility and zero client JS. |
+| Template engine | **Rejected** | The codebase renders with `format!` and `escape`; introducing one crate would rewrite every view. |
+| Serialization | **Rejected** | Nothing in the feature is JSON; the SVG is markup and the export is a response body. |
+| Error crate (`thiserror`) | **Rejected** | One small enum with hand-written `Display`/`Error` is cheaper than a dependency. |
+| CSV crate | **Out of scope** | No data export (D-32). |
+
+### 7.2 Modules and dependency direction
+
+Strict flow: `Route → Controller → Service → Repository → Redis`. The service and the views take plain data; only the repository touches Redis.
+
+| File | Status | Responsibility |
+| :-- | :-- | :-- |
+| `src/models/report.rs` | new | `Period`, `Window`, `Report`, `Bucket`, `Comparison`, `DayStats`, `Notice` (typed, no HTML). |
+| `src/models/mod.rs` | edit | Register `report`. |
+| `src/services/report_period.rs` | new | Pure period math: parse, resolve `period_start`/`period_end`, elapsed end, both baseline windows, trend bucket boundaries, leap-day shift. No I/O. |
+| `src/services/report_service.rs` | new | Pure aggregation: build `Report` from `(Period, reference, today, &[Todo])`. All Section 4 rules, rounding, grouping, ordering, streak, comparisons, notices. |
+| `src/services/mod.rs` | edit | Register both modules. |
+| `src/data/error.rs` | new | `RepositoryError` with `Display` + `std::error::Error`; no panic, no `anyhow`. |
+| `src/data/traits.rs` | edit | Add `list_all` to `TodoRepository`; document the error contract. |
+| `src/data/redis_todo_repository.rs` | edit | Implement `list_all`: `SCAN` loop, key validation, dedupe, pipelined `HGETALL`. |
+| `src/data/memory_repository.rs` | edit | Implement `list_all` over the in-memory map for tests. |
+| `src/data/mod.rs` | edit | Register `error`. |
+| `src/controllers/report_controller.rs` | new | `show` and `trend_svg`: validate input, call the repository once, call the service, map errors, choose page/fragment/SVG. |
+| `src/controllers/mod.rs` | edit | Register `report_controller`. |
+| `src/main.rs` | edit | Two routes: `GET /reports`, `GET /reports/trend.svg`. |
+| `src/views/report_view.rs` | new | Page shell, period form, summary, comparison, streak, category table, weekday table, detail table, notices. |
+| `src/views/report_chart_view.rs` | new | The single SVG renderer used by both the inline chart and the download. |
+| `src/views/mod.rs` | edit | Register both view modules. |
+| `src/views/nav_view.rs` | edit | `Active::Reports`, third nav entry, updated tests. |
+| `src/views/layout.rs` | edit | No new asset; nothing to change unless a JS module is added (none is). |
+| `static/styles.css` | edit | `.report-*` rules, chart, download row, 360 px and focus states. |
+| `tailwind.css` | edit | Mirror any new design token only; no structural duplicate. |
+
+`AppState` does not change: the reporting feature reuses `todos` and `categories` types, and no second repository is introduced.
+
+### 7.3 Read contract — one whole-history scan
+
+The streak is global and can extend arbitrarily before the selected period (D-20, and the architect decision D-27). A windowed read cannot answer it without a second read and an arbitrary cap. Therefore the report performs **one keyspace scan per request**:
+
+```rust
+// src/data/traits.rs
+async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError>;
+```
+
+This supersedes the earlier `list_between(start, end)` sketch. The service filters windows in memory, so the same read serves the selected period, both baselines, the trend buckets, and the streak.
+
+**Redis implementation (`list_all`):**
+
+1. Loop `SCAN cursor MATCH todo:*:priority:* COUNT 500` with `redis::cmd("SCAN")`, parsing the reply as `(String, Vec<String>)`, until the returned cursor is `"0"`. `COUNT` is explicit: the default is 10, which would cost hundreds of round trips. The pattern excludes the internal `todo:YYYYMMDD:next` counter.
+2. Validate each key strictly: split on `':'` into exactly `["todo", YYYYMMDD, "priority", N]`; require eight ASCII digits for the date and a positive integer `N`. Reject silently (counted as malformed, never fatal). A glob match alone is not validation.
+3. Deduplicate keys in a `std::collections::HashSet<String>` because `SCAN` may return duplicates (FR-040, Section 8).
+4. Fetch in chunks of **256** keys with a single `redis::pipe()` of `HGETALL` commands per chunk, `query_async::<Vec<Vec<(String, String)>>>`. A hash that disappeared between the scan and the fetch returns an empty array and is skipped; it is not an error.
+5. Build `Todo::from_fields(&key_date, priority, &fields)` and skip `None`. The stored `date` field remains authoritative, matching existing behavior (Section 8).
+6. Any Redis error becomes `RepositoryError::Backend(String)`; it is never swallowed into `Vec::new()`. Constants `SCAN_COUNT = 500` and `FETCH_BATCH = 256` live next to the implementation.
+7. Log one line to `stderr` when a scan exceeds 20,000 keys or 200 ms, so a future scale problem is visible without adding a logging crate.
+
+**Cost at the documented ceiling** (about 6,500 hashes ≈ three years of six TODOs a day): ~13 `SCAN` calls + ~26 pipelined batches ≈ 39 network round trips, a few milliseconds of Redis CPU, and a transient allocation of roughly 2–3 MB. No cache, no index, no write-path change (D-27, D-34).
+
+**Memory repository:** `list_all` returns all rows sorted by `(date, priority)`; it must not filter, so tests exercise the same service path as production.
+
+### 7.4 Error contract
+
+```rust
+pub enum RepositoryError { Backend(String) }
+```
+
+`Display` produces a short operator-facing message; no Redis URL or credentials are ever included. The controller maps any `Err` to an accessible **503** page (not a redirect, not zeros) with a retry link to the same URL and a `Retry-After: 5` header. This is the only sanctioned 5xx; every user-input problem still resolves to a normal 200 with a notice (NFR-002, D-33).
+
+### 7.5 Pure service API
+
+```rust
+pub fn build(period: Period, reference: NaiveDate, today: NaiveDate, todos: &[Todo]) -> Report;
+```
+
+- Everything here is pure and synchronous: no Redis, no clock reads (`today` is injected), no HTML. This makes every Section 4 rule testable without a server.
+- `report_period::resolve(period, reference)` returns `Window { start, end, elapsed_end }` and the two baseline windows, including the `min(L, baseline length)` cap and the Feb 29 shift. It is the only place that computes boundaries; the controller, view, and SVG never recompute dates.
+- `Report` exposes typed `Notice` values (`TodayInProgress`, `BaselineLengthDiffers { .. }`, `NoTodos`, `PlannedAheadOnly`, `UncategorizedMerged`, `FutureOnly`) instead of preformatted sentences, so wording stays in the view layer and is escaped once.
+- Ordering and granularity from Section 4.6 are applied here, not in the template.
+
+### 7.6 Controller and routes
+
+| Method and path | Behavior |
+| :-- | :-- |
+| `GET /reports` | Reads `period` and `date` from the query. Returns the full page normally; when `hx-request` is present, returns only `<main id="report-body">` (or the body fragment). |
+| `GET /reports/trend.svg` | Same validation, same service, returns the standalone SVG with attachment headers. |
+
+- Query handling: `period` whitelist `week|month|quarter|year`, default `week`; `date` parsed with `NaiveDate::parse_from_str(_, "%Y-%m-%d")`, invalid → today plus a notice; `date` absent → today. `RawQuery` + the existing `parse_form` helper keep the style consistent.
+- HTMX detection uses `headers.contains_key("hx-request")`, exactly like `day_controller`.
+- The form is a real `method="get" action="/reports"` form with a submit button; HTMX adds `hx-get`, `hx-target="#report-body"`, `hx-swap="outerHTML"`, `hx-push-url="true"`. With JavaScript disabled the full page still works (Section 8).
+- No other routes, no POST, no state change.
+- The controller is the only layer that calls `state.todos.list_all()`; the service and views never see `AppState`.
+
+### 7.7 Views and the SVG chart
+
+- One renderer, `report_chart_view::render(&Report, Mode) -> String`, produces the inline chart and the downloadable file. `Mode` differs only in the root `width`/`height` attributes and the presence of the summary caption; geometry, ordering, colors, and text are identical by construction.
+- Root element: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 260" role="img" aria-labelledby="...">`, with `<title>` and `<desc>`. The inline chart also gets `aria-describedby` pointing at the trend data table.
+- The download includes a summary caption inside the image: period label, overall completion rate, planned and completed counts (architect decision D-31). The inline version does not repeat it; the summary card already shows those numbers.
+- **No TODO description or category text is ever drawn in the chart.** Bars carry dates, counts, and percentages only. This avoids XML escaping of arbitrary user text in a downloaded file and keeps the image readable. Labels are still passed through `views::html::escape`.
+- Geometry: left gutter 56 px for the 0/50/100 % gridlines, baseline at y = 210, one bar per bucket with a minimum 4 px gap, bar height `rate/100 × 150`. Buckets with zero planned render a muted stub and an accessible label "no TODOs recorded". For month granularity label every fifth day to avoid overlap; weekday/month labels are always shown.
+- Standalone SVG cannot use CSS variables, so the module defines `const ACCENT: &str = "#1d4ed8";` and `const MUTED: &str = "#475569";` in one place, with a unit test asserting they still match the token values documented in `static/styles.css`. Presentation attributes are used, not `style=` attributes, so the download can carry `Content-Security-Policy: default-src 'none'`.
+- Text equivalent: the page renders a `<details>` "Trend data" table (bucket range, planned, completed, rate) with a caption and scoped headers. The SVG is decorative for screen readers (`role="img"` plus a short `<desc>`); the table carries the full data (FR-033, FR-034).
+- Download control: a real `<a href="/reports/trend.svg?…" download>` with a visible label and an accessible name that includes the period, for example "Download trend chart as SVG, week of 30 Nov to 6 Dec 2026". It is not a button and needs no JavaScript.
+- The page structure is: period form → notices → summary card (rate, planned, completed, pending, planned ahead, active/perfect days, streak) → comparisons → category table → trend + download → weekday table → detail table.
+
+### 7.8 SVG export contract
+
+| Header | Value |
+| :-- | :-- |
+| `Content-Type` | `image/svg+xml; charset=utf-8` |
+| `Content-Disposition` | `attachment; filename="todoers-trend-{period}-{start}_{end}.svg"` |
+| `Cache-Control` | `no-store` |
+| `X-Content-Type-Options` | `nosniff` |
+| `Content-Security-Policy` | `default-src 'none'` |
+
+- The filename is built only from the resolved period and ISO dates (ASCII, no user input). Example: `todoers-trend-week-2026-11-30_2026-12-06.svg`.
+- The endpoint re-runs validation and the same read; there is no shared cache and no snapshot. It is acceptable for the page and a subsequent download to scan twice.
+- A failed read returns the same 503 page (HTML) rather than a broken image; the link is same-origin, so the user sees the message.
+- This is an **image** export only. No CSV, no PDF, no data dump, no public link (D-32).
+
+### 7.9 Stylesheet and visual rules
+
+- All new rules go in `static/styles.css` under a clearly commented `.report-*` block; no per-page file and no inline `style` attribute (FR-032).
+- Reuse the existing tokens; add at most `--color-muted-strong` if contrast on the chart gridline text demands it, mirrored in `tailwind.css`.
+- **Build note:** `tailwind.css` currently contains only tokens and directives, while `static/styles.css` contains the served rules and custom utilities. Running `npx tailwindcss` today would drop those rules, so this feature must not regenerate the stylesheet. Edit both files consistently and record the inconsistency as a follow-up, not as part of this story.
+- Responsive: below 640 px the chart keeps its viewBox and scales, the detail table becomes stacked rows with the date as the row heading, and the download link stays in the normal flow. No horizontal scrolling at 360 px (NFR-003).
+- States: today in progress, empty period, future-only period, baseline with no data, and truncated comparison are all text, not color; each has a visible note and no red.
+
+### 7.10 Performance and operational budget
+
+- Budget: ≤ 350 ms server time for a year report with both baselines at ~6,500 hashes on the Pi (NFR-001, SC-004).
+- Measurement: `curl -w '%{time_total}\n' -o /dev/null 'http://pi:3000/reports?period=year&date=2026-12-03'`, three runs, after a warm Redis; compare against the budget.
+- No cache, no background job, no scheduled work (D-34).
+- The scan is read-only; `MULTI` is not used, because a consistent snapshot is not required for a single-user app and `EXEC` would add cost.
+- Failure behavior is the 503 page; there is no retry inside the request and no partial report.
+
+### 7.11 Test strategy
+
+| Layer | What is tested | Fake / fixture |
+| :-- | :-- | :-- |
+| Period | Week/month/quarter/year edges, Monday/Sunday, quarter clipping, leap day 2028-02-29, Feb 29 baseline shift, future-only window, elapsed length and cap | none (pure) |
+| Service | Every Section 4 rule: aggregate rate, pending today, planned ahead, active/perfect days, category ordering and Uncategorized merge, weekday map, trend buckets, streak including today exemption and past-period end, comparison deltas and "no data" | `Vec<Todo>` fixtures |
+| Repository | Key parse accept/reject, dedupe, inclusive date authority, batch boundaries, error propagation | Redis is not required: parsing helpers are unit-tested; `list_all` is integration-tested against the memory repo |
+| Memory repo | `list_all` returns everything sorted | in-memory map |
+| Controller | Default week, unknown period, invalid date, HTMX fragment vs full page, 503 on repository error, SVG content type/disposition/nosniff, nav active state | `MemoryTodoRepository` and a small failing double |
+| Chart | `<title>`/`<desc>` present, one bar per bucket, zero-planned stub, escaping of generated labels, accent constant matches the stylesheet token, filename shape | `Report` fixture |
+| Accessibility | Static assertions on captions, scopes, labels, `aria-current`, and download link name; manual keyboard + 360 px pass | manual |
+| Pi | Happy path: open a week, switch to year, download the SVG, restart the service | manual UAT |
+
+No live Redis is needed for `cargo test`; the memory repository and the failing double cover the paths.
+
+### 7.12 Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| :-- | :-- | :-- |
+| Whole-history scan grows with years of data | Slower reports on a large history | Batching, explicit `COUNT`, the documented ceiling, stderr warning at 20k keys/200 ms; revisit an index only if the ceiling is exceeded |
+| Standalone SVG colors drift from tokens | Exported chart looks off-brand | Single constants block plus a test against the documented token values |
+| `SCAN` duplicates or concurrent writes | Double counting or a skipped row | Key dedupe before fetching; empty fetch results skipped; single-user writes are not expected mid-report |
+| Two reads when the user downloads after viewing | Extra load | Acceptable per D-34; no cache complexity |
+| `tailwind.css` no longer reproduces `styles.css` | A future build wipes report CSS | Documented build note; do not regenerate in this feature; follow-up ticket |
+| 32-bit Pi | New dependency breaks the target | No new dependency; only `SCAN`, `pipe`, `chrono`, and `format!` |
+| Long streak vs. data volume | Memory grows with history | Day-level aggregation in the service keeps output small; the raw `Vec<Todo>` is the only large allocation and is bounded by the scan |
+
+### 7.13 Implementation order (maps to the stories)
+
+1. `RepositoryError` + `list_all` (Redis and memory) + tests.
+2. `report_period` + tests, then `report_service` + tests (this is the critical-path work).
+3. Routes, controller, HTMX/full-page split, 503 page.
+4. Report view: form, summary, comparisons, streak, tables.
+5. SVG chart + download endpoint + tests.
+6. Nav entry, stylesheet, accessibility pass, README/AGENTS, UAT on macOS and the Pi.
 
 ---
 
@@ -513,7 +721,10 @@ These findings constrain what "performance" can mean and must be reflected in th
 - A category named "Uncategorized" (any case) → merged into the synthetic Uncategorized bucket, with a footnote explaining that the bucket includes a real category of that name.
 - TODOs with a stored date that disagrees with the key date → the stored `date` is authoritative for the report, consistent with `Todo::from_fields`.
 - Malformed keys or hashes → ignored, never counted, never fatal.
-- Duplicate hashes returned by `SCAN` → deduplicated before counting.
+- Duplicate hashes returned by `SCAN` → deduplicated by key before fetching and counting.
+- Redis is unreachable or a read fails → accessible 503 page with a retry link and `Retry-After`; never an empty report, partial numbers, or a panic.
+- The SVG download is requested while Redis is failing → the same 503 page is returned, not a corrupt image.
+- A very long history or an unusually large database → the scan and batching still complete; one warning is logged past 20,000 keys or 200 ms, and the documented 350 ms budget applies at the 6,500-hash ceiling.
 - A huge number of TODOs in one day (added rows) → all counted; no priority cutoff.
 - Empty category → Uncategorized bucket.
 - Deleted category still present on old TODOs → still reported under its stored name.
@@ -532,7 +743,7 @@ These findings constrain what "performance" can mean and must be reflected in th
 - Overdue/carry-over analysis of unfinished TODOs from earlier days.
 - Goals, targets, quotas, scoring, grades, badges, or gamification.
 - Notifications, reminders, scheduled emails, or background report generation.
-- CSV/PDF export, printing-specific layouts, or shareable public links.
+- CSV/PDF data export, data dumps, printing-specific layouts, or shareable public links. Downloading the trend chart as an image is **in scope** (Section 7.8, D-31, D-32).
 - Time tracking, duration estimates, or time-of-day analytics.
 - Historical snapshots, audit logs, or "as of" reporting other than the period-end streak rule.
 - Multi-user, team, or comparative reporting.
@@ -547,7 +758,7 @@ These findings constrain what "performance" can mean and must be reflected in th
 - "Performance" means completion of the TODOs planned for each date, measured against the elapsed part of the chosen period.
 - The server's local date is the single source of "today" for all period math, matching the Todos page.
 - Recorded TODOs are the only unit of work; empty rows are placeholders and are not reported.
-- Data volume stays in the low thousands of hashes; a scan-based range read is acceptable even across three years.
+- Data volume stays in the low thousands of hashes; a whole-history scan is acceptable even across three years, and the streak is exact rather than capped.
 - The existing visual language (progress ring, single accent, neutral states) is the reference for the report's design.
 - Existing categories and TODOs may be edited retroactively; the report reflects the latest state by design.
 - Comparison baselines are meaningful to the user even when their volume differs from the selected period, because both are matched to the same elapsed length where possible (a shorter baseline is used in full and disclosed) and both show counts.
@@ -585,6 +796,15 @@ These findings constrain what "performance" can mean and must be reflected in th
 | D-24 | Week periods are full Monday–Sunday; evaluation runs through today, and future days are shown and counted only as planned ahead. | Resolves the FR-005/FR-006 contradiction and keeps the week definition consistent with the other calendar periods. |
 | D-25 | A real category named "Uncategorized" merges into the synthetic bucket, with an accessible footnote. | Keeps the breakdown complete without duplicating a confusing label; disclosure preserves transparency. |
 | D-26 | Planned-date adherence is the accepted definition of performance for this release. | The schema has no completion timestamp; adding one is a separate migration and feature. |
+| D-27 | One whole-history `SCAN` per report request; the streak is exact and is not capped. | The global streak can extend before the selected period, so a windowed read would need a second read plus an arbitrary cap; the single-user keyspace is small. |
+| D-28 | Extend `TodoRepository` with `list_all() -> Result<Vec<Todo>, RepositoryError>`; do not add a second repository. | The read belongs to TODOs, the memory mock stays singular, and `AppState` does not change. |
+| D-29 | `SCAN` uses an explicit `COUNT 500` and `HGETALL` runs in pipelined batches of 256 with key deduplication. | The default `SCAN` count of 10 would cost hundreds of round trips; pipelining cuts thousands of fetches to tens. |
+| D-30 | The reporting service is a pure function `build(period, reference, today, &[Todo]) -> Report`; the controller owns I/O. | Every Section 4 rule is testable without Redis or a clock, and the MVC boundary stays intact. |
+| D-31 | The trend is a server-rendered SVG built by one renderer and offered as a downloadable SVG with a summary caption and `<title>`/`<desc>`. | One code path keeps screen and file identical; SVG is vector, printable, dependency-free, and needs no client JavaScript. |
+| D-32 | "No data export" replaces "no export": the chart image download is in scope, CSV/PDF/dumps and public links are not. | Resolves the contradiction between the export non-goal and the downloadable chart without turning the feature into a reporting export tool. |
+| D-33 | A failed Redis read returns an accessible 503 page with a retry link; it never renders zeros. | Silent zeros would turn an outage into a false performance report. |
+| D-34 | No cache; every page and download recomputes from the current state. | At ~6,500 hashes the scan is a few milliseconds; invalidation would add risk for no user-visible gain. |
+| D-35 | The chart draws only dates, counts, and rates; no TODO description or category text. | Avoids embedding arbitrary user text in a downloaded XML file and keeps the image legible. |
 
 ---
 
@@ -608,26 +828,28 @@ These findings constrain what "performance" can mean and must be reflected in th
 - **SC-009**: Comparison deltas use the same elapsed length where the baseline is long enough; when it is shorter, the full baseline is used and the actual windows are disclosed in 100% of tested cases.
 - **SC-010**: A real category named "Uncategorized" is merged into the synthetic bucket and disclosed in 100% of cases.
 - **SC-011**: A current-week report shows all seven days and counts future TODOs only as planned ahead in 100% of cases.
+- **SC-012**: The trend SVG download is a valid, self-contained image with the period label, completion rate, `<title>`, and `<desc>`, served with `image/svg+xml` and an attachment filename, in 100% of tested periods.
+- **SC-013**: A data-store failure produces the documented 503 page with a retry link, never zeros or a panic, in 100% of injected-failure tests.
 
 ---
 
 ## 14. Development Estimate
 
-**Estimated effort: 500 minutes** for the full agreed scope (week/month/quarter/year, category breakdown, trend, weekday pattern, dual comparison, streak, accessibility, docs, UAT). Requirements and planning time are excluded.
+**Estimated effort: 575 minutes** for the full agreed scope (week/month/quarter/year, category breakdown, trend with downloadable SVG, weekday pattern, dual comparison, streak, accessibility, docs, UAT). Requirements, Product Owner, and architect specification time are excluded.
 
 | Work item | Minutes |
 | :-- | --: |
-| Repository range read (`SCAN` + in-memory) and tests | 45 |
+| Repository whole-history read (`SCAN` + pipelined `HGETALL`, dedupe, error type, memory repo) and tests | 70 |
 | Reporting service: period/quarter resolution, metrics, comparison windows, streak, weekday pattern, trend buckets, tests | 165 |
-| Controller, route, normalization, invalid-date handling, HTMX/full-page split | 30 |
+| Controller, two routes, normalization, invalid-date handling, HTMX/full-page split, 503 page | 45 |
 | Reports view: period form, summary card, comparison and streak blocks, category table, detail table, responsive/a11y | 100 |
-| Trend bars (three granularities) and weekday visuals | 55 |
+| Trend: server-rendered SVG, text-equivalent table, download endpoint and headers, tests | 85 |
 | Empty, future-only, and invalid states | 25 |
 | Nav integration, active state, URL/HTMX behavior | 25 |
-| Docs (README, AGENTS) and manual UAT (macOS + Pi happy path) | 55 |
-| **Total** | **500** |
+| Docs (README, AGENTS, technical notes) and manual UAT (macOS + Pi happy path) | 60 |
+| **Total** | **575** |
 
-No P2/P3 deferral: the user chose the full scope, so the estimate covers every story in Section 2. CSV export, overdue analysis, day mode, and custom ranges are excluded.
+Delta from the earlier 500-minute estimate: **+75 minutes**, covering the pipelined and fallible history read (+25), the 503 path and second route (+15), the SVG chart and its export (+30), and the extra documentation/UAT (+5). No P2/P3 deferral: the user chose the full scope. CSV/PDF data export, overdue analysis, day mode, and custom ranges remain excluded; the chart image download is included.
 
 ---
 
@@ -638,8 +860,12 @@ No P2/P3 deferral: the user chose the full scope, so the estimate covers every s
 - [ ] Cross-compilation for `arm-unknown-linux-gnueabihf` succeeds.
 - [ ] Metric, period-boundary, comparison, streak, and bucket rules in Section 4 have automated tests.
 - [ ] Week-default full-period display, comparison-window disclosure, and the "Uncategorized" merge have automated tests.
-- [ ] No new crate without a written justification.
-- [ ] Single stylesheet, no inline styles, no per-page scripts.
-- [ ] README and AGENTS.md updated with the route, periods, comparison rule, streak rule, and manual test steps.
+- [ ] The whole-history read is tested for key parsing, deduplication, batching, and error propagation; no live Redis is required for `cargo test`.
+- [ ] The SVG download is tested for its content type, attachment filename, `<title>`/`<desc>`, summary caption, and absence of TODO text.
+- [ ] The 503 path is tested with an injected repository failure and renders the retry link.
+- [ ] No new crate was added; the stack remains Axum, Tokio, redis, chrono, and async-trait.
+- [ ] Single stylesheet, no inline styles, no per-page scripts, no chart library, no client-side chart code.
+- [ ] `tailwind.css` and `static/styles.css` were not regenerated; the documented build note in Section 7.9 was respected.
+- [ ] README and AGENTS.md updated with both routes, periods, comparison rule, streak rule, chart-export rule, and manual test steps.
 - [ ] Accessibility and 360 px checks completed.
-- [ ] No 5xx for missing/unknown periods, malformed dates, empty periods, future-only periods, or empty baselines.
+- [ ] No 5xx for missing/unknown periods, malformed dates, empty periods, future-only periods, or empty baselines; the only 5xx is the documented 503 page.

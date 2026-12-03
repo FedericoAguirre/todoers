@@ -21,10 +21,12 @@ Source of truth for AI agents and developers working on the Todoers app.
 | :---- | :---- |
 | `GET /` | Todos page (default landing page) |
 | `GET /categories` | Categories page |
+| `GET /reports` | Reports page; returns the report body fragment when `hx-request` is present |
+| `GET /reports/trend.svg` | Downloadable trend chart, served as an SVG attachment |
 | `POST /todos/clone` | Clone the selected day's TODOs to a target date; re-renders the Todos view for the target date |
-| HTMX fragments | Autosave field edits, `is_done` toggle, progress gadget refresh |
+| HTMX fragments | Autosave field edits, `is_done` toggle, progress gadget refresh, report period change |
 
-- **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
+- **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`, `Reports`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
 
 - **New crates must be fully justified.** Prefer the standard library and what is already in the project. A new dependency needs a one-line reason recorded in the PR (what it does, why nothing in the tree already does it).
 
@@ -39,6 +41,8 @@ Source of truth for AI agents and developers working on the Todoers app.
   - Empty rows are allowed, but a day must have at least one TODO recorded.  
   - The category dropdown on the Todos page always reads from `category:list` on render, so categories created on the Categories page are available immediately. The Todos page keeps the dropdown only — category creation/maintenance lives on the Categories page.  
   - **Clone:** copies description, priority, category; recomputes `weekday` from the target date; forces `is_done = false`. Source day untouched. If the target date already has TODOs, append after the highest existing priority (never overwrite). Cloning is not deduplicated — running it twice creates two copies; the UI confirms count \+ target date. After cloning, the calendar selection follows the target date.  
+  - **Reports are read-only and scan-based:** one `SCAN` pass (`COUNT 500`, pattern `todo:*:priority:*`) followed by pipelined `HGETALL` batches; never `KEYS`, never one round trip per key, no index and no cache. The service filters periods in memory. Reports never write to Redis.  
+  - **No completion timestamp:** a TODO stores its planned `date` and `is_done` only, so reports measure planned-date adherence. Completion-time analytics need their own feature and migration.  
 - **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (192.168.100.254:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
 - **Decided (2026-11-29):** deleting a category is **blocked while any TODO uses that category**. The Categories page shows a message explaining why it cannot be deleted. No cascade, no silent clearing — the user must reassign or remove those TODOs first.
 
@@ -49,6 +53,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 - **Progress gadget** (Todos screen, above the list): total, completed, pending \+ a progress ring/bar with percentage. Counts are computed server-side from the day's hashes and rendered as a reusable partial. Toggling `is_done` re-renders the gadget via HTMX out-of-band swap. The gadget is read-only — no editing controls inside it. Empty day: zero totals, empty progress state, no error.  
 - **Responsive \+ WCAG on every form and page:** labels on all inputs, visible focus states, keyboard-operable controls, sufficient contrast, meaningful `aria` where the visual alone carries meaning (progress ring, checkboxes). Test at 360 px width and with keyboard only before marking a page done.  
 - **JavaScript:** own module/folder, reusable wherever possible. No inline `onclick` handlers in templates; no duplicated per-page scripts.
+- **Charts:** server-rendered inline SVG from one view module, styled with the existing tokens. No chart library and no client-side chart code. A chart may be offered as a downloadable standalone SVG, but that file must be self-contained (no scripts, no external references, no TODO descriptions), served as an image attachment with `nosniff`. Data exports (CSV/PDF) remain out of scope; image export is not a data export.
 
 ### Accessibility — native HTML first
 
@@ -59,7 +64,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 ## 5\. Development workflow
 
 1. Run Redis locally (dev: 192.168.100.254:6379, DB 1 — see §3 open decision) and `cargo run`. Verify the Todos page renders with 6 default rows for today.  
-2. Implement one user story at a time, in spec order: core single page → split pages \+ menu → clone → gadget.  
+2. Implement one user story at a time, in spec order: core single page → split pages \+ menu → clone → gadget → reports.  
 3. Keep a change small and shippable: route \+ service \+ repository \+ template  
    + test, then move on. Do not stack unrelated stories in one change.  
 4. Before pushing: `cargo fmt`, `cargo clippy`, `cargo test`, and a manual pass of the story's acceptance criteria (§7).  
@@ -77,13 +82,16 @@ Source of truth for AI agents and developers working on the Todoers app.
 
 - **Split pages \+ menu:** menu on every page (`Todos`, `Categories`); `/` is the landing page; Todos page has no category management controls; Categories page has no TODO editing controls; switching pages loses no state; active menu entry highlighted.  
 - **Clone:** "Clone day" control only when the day has TODOs; date picker validates YYYY-MM-DD; clones copy description/priority/category with `is_done = false`; source unchanged; target collisions append, never overwrite; empty day cannot be cloned; after cloning, the screen shows the target date and its cloned TODOs.  
-- **Gadget:** shows total/completed/pending \+ percentage visual; updates immediately on toggle without full reload; empty day shows zeros, no error; read-only.
+- **Gadget:** shows total/completed/pending \+ percentage visual; updates immediately on toggle without full reload; empty day shows zeros, no error; read-only.  
+- **Reports:** menu entry active on `/reports`; week/month/quarter/year resolve to the documented calendar windows; today is counted in the rate and exempted from the streak while in progress; both baselines are disclosed with their actual windows; the trend has a text equivalent and a working SVG download; a store failure shows the 503 page, never zeros.
 
 ## 8\. Definition of done
 
 - [ ] Acceptance checklist (§7) for the story passes on macOS and the happy path passes on the Pi.  
 - [ ] No new crate without a written justification.  
-- [ ] Single stylesheet, no inline styles, no per-page scripts.  
+- [ ] Single stylesheet, no inline styles, no per-page scripts, no chart library.  
+- [ ] Range reads use `SCAN` \+ pipelined `HGETALL`, never `KEYS`; no index or cache was added without a decision.  
+- [ ] Any downloadable chart is a self-contained server-rendered SVG; no data export was introduced.  
 - [ ] `cargo fmt`, `cargo clippy` (no warnings), `cargo test` green.  
 - [ ] Spec updated if behavior changed (the README.md and AGENTS.md are updated in the same change, not later).  
 - [ ] AGENTS.md updated if a rule, decision, or workflow changed.
