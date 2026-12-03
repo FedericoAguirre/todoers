@@ -4,7 +4,7 @@
 
 **Feature name**: `005_reporting_module_spec`
 
-**Status**: Clarified — ready for planning
+**Status**: PO-approved — ready for planning
 
 **Created**: 2026-12-03
 
@@ -18,7 +18,9 @@
 
 ---
 
-## 0. Clarifications (Follow-up Interview, 2026-12-03)
+## 0. Clarifications and Product Owner Decisions
+
+### 0.1 Follow-up Interview (2026-12-03)
 
 The App User answered a structured interview. These answers are binding and supersede any conflicting draft text below.
 
@@ -35,16 +37,39 @@ The App User answered a structured interview. These answers are binding and supe
 | Trend visual | **Bars**, with a text/table equivalent. No heatmap. |
 | CSV export | **Not included.** |
 | Comparison baseline | **Both**: the previous equivalent period and the same period last year. |
-| Streak rule | **An empty day breaks the streak.** |
+| Streak rule | **An empty day breaks the streak**, except an in-progress today, which does not break it. |
 | Default period | **Current week.** |
 
 **Analyst interpretations that follow from the answers** (recorded as decisions, not as user statements):
 
-- Comparison baselines are evaluated over the **same number of elapsed days** as the selected period, so a Tuesday report is not compared with a full previous week. See D-17.
+- Comparison baselines are evaluated over the **same number of elapsed days** as the selected period where possible, capped at the baseline's own length; the actual windows are disclosed. See D-17.
 - In year mode, "previous year" and "same period last year" are the same window, so the comparison is shown once with a combined label. See D-16.
 - The streak is **contextual**: current streak when the selected period includes today, and streak as of the period's last day for a past period. See D-20.
 
 **Timing**: this follow-up session is logged in `timing.csv` as `005_reporting_module_spec_followup`.
+
+### 0.2 Product Owner Refinement (2026-12-03)
+
+Acting as expert Product Owner, I reviewed the clarified specification for contradictions and blocking decisions. Six items were raised and resolved:
+
+| Item | Resolution |
+| :-- | :-- |
+| Week boundary | The period is the full Monday–Sunday week; metrics are evaluated through today. Days after today are shown and count only as planned ahead. |
+| Today's treatment | The completion rate includes today's pending TODOs; the streak exempts an in-progress today and runs through yesterday until today is fully done. |
+| Comparison length | Baselines use the same elapsed length where possible; a shorter baseline is used in full, capped at its own end, and the actual windows are disclosed. |
+| Streak scope | Global/contextual: current when the period includes today, as of the period's last day for a past period. Not period-scoped. |
+| "Uncategorized" collision | A real category named "Uncategorized" merges into the synthetic bucket, with an accessible footnote. |
+| Performance definition | Planned-date adherence is accepted for this release; completion timestamps remain out of scope. |
+
+These resolutions are binding and are reflected in Sections 1.4, 2, 3, 4, 8, and 11. The name-collision open question is closed; two cosmetic questions remain in Section 12.
+
+**Timing record (spec refinement only):**
+- Feature: `005_reporting_module_spec_po_refinement`
+- Start: 2026-12-03 14:23:31
+- End: 2026-12-03 14:29:22
+- Elapsed: 6 minutes (5m 51s)
+- Model: DeepSeek V4.1 Flash Free
+- Notes: Product Owner review of contradictions and blocking decisions; specification only, no code.
 
 ---
 
@@ -82,8 +107,8 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
   - **Category breakdown**: planned, completed, and rate per category, including "Uncategorized".
   - **Trend**: bars at an appropriate granularity per mode (day for week/month, week for quarter, month for year), always paired with a text/table equivalent.
   - **Weekday pattern**: planned, completed, and rate per weekday of the week.
-  - **Streak**: perfect-day streak, contextual to the selected period.
-  - **Comparison**: selected period versus the previous equivalent period and versus the same period last year, matched by elapsed length.
+  - **Streak**: perfect-day streak, current when the period includes today or as of the period's last day for a past period.
+  - **Comparison**: selected period versus the previous equivalent period and versus the same period last year, matched by elapsed length where possible, with a shorter baseline used in full and disclosed.
   - **Separate accounting of future-dated TODOs** ("planned ahead") so they never deflate the performance rate.
   - **Empty and invalid states** that render safely with no data.
   - **Navigation entry** and active-state highlighting.
@@ -98,14 +123,14 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
   - **Month**: the first through the last calendar day of the reference date's month.
   - **Quarter**: the calendar quarter containing the reference date — Q1 Jan 1–Mar 31, Q2 Apr 1–Jun 30, Q3 Jul 1–Sep 30, Q4 Oct 1–Dec 31.
   - **Year**: January 1 through December 31 of the reference date's year.
-- **Default on entry**: the current week (Monday through today), because it gives immediate, actionable feedback without the user choosing anything.
+- **Default on entry**: the current week (full Monday–Sunday), evaluated through today, because it gives immediate, actionable feedback without the user choosing anything. Days after today are shown and count only as planned ahead.
 - **No day mode and no custom range**: these were explicitly removed in the interview. The API and UI must not expose `period=day` or arbitrary start/end selection; unknown values normalize to week (Section 4.1).
 - **Performance window vs. calendar window**: a period may extend into the future (for example "this quarter"). Performance metrics are computed over the **elapsed part** of the period, from the period start through **today inclusive**. TODOs dated after today are reported only as **planned ahead** and are excluded from counts and rates. A period entirely in the future shows no rate, only planned-ahead counts.
-- **Today is in progress**: today's pending TODOs count as pending and lower the rate, but the page labels today explicitly as "in progress" so the number is not read as failure.
+- **Today is in progress**: today's pending TODOs count as pending and lower the rate, but the page labels today explicitly as "in progress" so the number is not read as failure. The streak is exempt while today is in progress and runs through yesterday until today is fully done (Section 4.5).
 - **Comparison windows**:
   - **Previous equivalent period**: the immediately preceding period of the same mode (last week, last month, last quarter, last year).
   - **Same period last year**: take the reference date back one calendar year (clamping Feb 29 to Feb 28), then resolve the same period mode around that shifted date.
-  - Both baselines are evaluated over the **same elapsed length** as the selected period (D-17), and both are always shown except in year mode, where they coincide and are shown once (D-16).
+  - Both baselines use the **same elapsed length** as the selected period where the baseline is long enough; a shorter baseline is used in full, capped at its own end, and the actual compared windows are disclosed (D-17). Both are always shown except in year mode, where they coincide and are shown once (D-16).
   - A baseline with no evaluated TODOs is reported as "no data", never as a 0% delta.
 - **Historical window**: past dates are fully evaluated. Editing a past TODO changes the report on the next request; there is no frozen history (Section 5).
 - **No real-time requirement**: no websockets, polling, or live updates. Opening or reloading the page is the refresh mechanism; changing the period refreshes the results.
@@ -149,7 +174,7 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
 - **Which categories**: the category value stored on each TODO at recording time. Empty string is reported as **Uncategorized**. Current catalog membership is irrelevant; renaming or deleting a category later must not rewrite history.
 - **Which period**: the four modes above, with this week as the default.
 - **Which trend granularity**: week and month use daily buckets; quarter uses Monday-based weekly buckets; year uses monthly buckets.
-- **Which comparison**: previous equivalent period and same period last year, both matched to the selected period's elapsed length; year mode shows one combined baseline.
+- **Which comparison**: previous equivalent period and same period last year, both matched to the selected period's elapsed length where possible (a shorter baseline is used in full and disclosed); year mode shows one combined baseline.
 - **Which data is excluded**: malformed Redis keys, TODOs with blank descriptions (they are not recorded), future dates from performance metrics, and any data outside the selected and baseline windows.
 
 ### 1.8 W7 — How
@@ -193,7 +218,7 @@ As the App User, I want to open a Reports page and choose a week, month, quarter
 
 **Acceptance scenarios**
 
-1. **Given** the user opens Reports, **When** no period is specified, **Then** the current week (Monday through today) is selected and its metrics are shown.
+1. **Given** the user opens Reports, **When** no period is specified, **Then** the current week (Monday–Sunday, evaluated through today) is selected, all seven days are shown, and days after today count only as planned ahead.
 2. **Given** a week period, **When** the page renders, **Then** TODOs dated Monday through Sunday of that week are counted, including weeks that cross a month or year boundary.
 3. **Given** a month period, **When** the page renders, **Then** only TODOs dated within that calendar month are counted.
 4. **Given** a quarter period, **When** the page renders, **Then** the window is the calendar quarter containing the reference date, with fixed month boundaries.
@@ -217,6 +242,7 @@ As the App User, I want a category breakdown for the selected period, so that I 
 3. **Given** a category that appears in the catalog but has no TODOs in the period, **When** the breakdown renders, **Then** it is omitted.
 4. **Given** a TODO in a category later removed from the catalog, **When** the report renders, **Then** its stored category name is still shown (history is preserved).
 5. **Given** two categories with the same planned count, **When** the breakdown renders, **Then** they are ordered by name for stable output.
+6. **Given** a real category named "Uncategorized", **When** the breakdown renders, **Then** it is merged into the synthetic Uncategorized bucket with an accessible footnote explaining the merge.
 
 ### User Story 3 (Build order 3) — See the trend and my strongest weekdays
 
@@ -242,7 +268,7 @@ As the App User, I want to compare the selected period with the previous equival
 
 **Why fourth**: it converts level into direction and consistency, which is the core of "performance feedback".
 
-**Independent test**: seed two consecutive weeks and the same week one year earlier with different rates; open the week report and confirm both comparisons, the elapsed-length matching, the year-mode single baseline, and the streak rule.
+**Independent test**: seed two consecutive weeks and the same week one year earlier with different rates; open the week report and confirm both comparisons, the comparison cap-and-disclosure rule, the year-mode single baseline, and the streak rule.
 
 **Acceptance scenarios**
 
@@ -250,7 +276,7 @@ As the App User, I want to compare the selected period with the previous equival
 2. **Given** a selected period, **When** the report renders, **Then** it shows the same period last year with the same metrics.
 3. **Given** year mode, **When** the comparison renders, **Then** the two baselines are identical and appear once, labeled as the previous year.
 4. **Given** a baseline with no evaluated TODOs, **When** the comparison renders, **Then** it says there is no data instead of showing a misleading 0% delta.
-5. **Given** a partially elapsed selected period, **When** the comparison renders, **Then** each baseline is truncated to the same number of elapsed days (capped at the baseline period's own length), and the page states that the comparison covers the same elapsed length.
+5. **Given** a partially elapsed selected period, **When** the comparison renders, **Then** each baseline is truncated to the same number of elapsed days where it is long enough, a shorter baseline is used in full and capped at its own end, and the page states the actual compared windows.
 6. **Given** a perfect-day streak, **When** a calendar day in the streak window has no recorded TODOs, **Then** the streak is broken and the rule is documented on the page.
 7. **Given** today is active but not fully done, **When** the streak renders, **Then** today is treated as in progress and does not break the streak through yesterday.
 8. **Given** a past period, **When** the streak renders, **Then** it is the streak as of the period's last day, not today's streak.
@@ -267,7 +293,7 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 **Acceptance scenarios**
 
 1. **Given** a seeded period, **When** the metrics are compared with the raw hashes, **Then** totals, completed, pending, rates, comparisons, weekday values, and streak match exactly.
-2. **Given** zero recorded TODOs in the period, **When** the report renders, **Then** totals are zero, the rate is shown as 0%/empty, an explicit "no TODOs recorded" message appears, and no error is produced.
+2. **Given** zero recorded TODOs in the elapsed window, **When** the report renders, **Then** evaluated totals are zero, the rate is shown as 0%/empty, any future TODOs appear only as planned ahead, an explicit "no TODOs recorded" message appears, and no error is produced.
 3. **Given** a missing or unknown `period`, **When** the page renders, **Then** it normalizes to week without a server error.
 4. **Given** a malformed or impossible `date`, **When** the page renders, **Then** it falls back to today with an accessible notice, and the response is not a server error.
 5. **Given** a viewport of 360 px, **When** the report renders, **Then** no horizontal scrolling is required and all content is readable.
@@ -284,7 +310,7 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 - **FR-002**: The main navigation MUST include a Reports entry, rendered on every page, with the active entry highlighted and marked `aria-current="page"`; Todos MUST remain the default landing page.
 - **FR-003**: The Reports page MUST offer exactly four period modes: week, month, quarter, and year.
 - **FR-004**: The system MUST NOT expose a single-day mode or an arbitrary custom range.
-- **FR-005**: The default period MUST be the current week, from Monday through today.
+- **FR-005**: The default period MUST be the current week, a full Monday–Sunday period whose metrics are evaluated through today.
 - **FR-006**: Weeks MUST run Monday through Sunday, consistent with the app's Monday-based `weekday` convention, and MAY cross month and year boundaries.
 - **FR-007**: Months MUST be calendar months.
 - **FR-008**: Quarters MUST be calendar quarters with fixed boundaries: Q1 Jan 1–Mar 31, Q2 Apr 1–Jun 30, Q3 Jul 1–Sep 30, Q4 Oct 1–Dec 31.
@@ -300,11 +326,11 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 - **FR-015**: The report MUST show a completion rate computed as completed divided by evaluated planned TODOs, rounded to the nearest whole percent, with the underlying counts always visible next to it.
 - **FR-016**: The report MUST show the number of active days (distinct dates with at least one recorded TODO in the elapsed window) and perfect days (active days where every TODO is done).
 - **FR-017**: The report MUST state how many elapsed calendar days in the period have no recorded TODOs, without presenting them as failures.
-- **FR-018**: The report MUST show a category breakdown with planned, completed, and rate per stored category, including "Uncategorized" for empty categories.
+- **FR-018**: The report MUST show a category breakdown with planned, completed, and rate per stored category, including a synthetic "Uncategorized" bucket for empty categories and for a real category of that name (FR-046).
 - **FR-019**: The report MUST show a trend with one bar per day for week and month, one bar per Monday-based week for quarter, and one bar per month for year.
 - **FR-020**: Quarter weekly trend buckets MUST be clipped to the quarter and MUST count only TODOs dated inside the quarter; the first and last buckets may be partial.
 - **FR-021**: The report MUST show a weekday pattern for Monday through Sunday with planned, completed, and rate for each weekday present in the evaluated data.
-- **FR-022**: The report MUST show a comparison against the previous equivalent period and against the same period last year, using the same elapsed length as the selected period, capped at each baseline period's own length.
+- **FR-022**: The report MUST show a comparison against the previous equivalent period and against the same period last year, using the same elapsed length as the selected period where the baseline is long enough, and the full baseline capped at its own end when it is shorter; the actual compared windows MUST be disclosed.
 - **FR-023**: The comparison MUST show both periods' planned and completed counts, the completion rate, and the rate difference in percentage points.
 - **FR-024**: In year mode, the comparison MUST show a single baseline (previous year) because both baselines coincide.
 - **FR-025**: A baseline with no evaluated TODOs MUST be reported as "no data", with no percentage delta.
@@ -323,7 +349,7 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 - **FR-035**: The page MUST be usable at 360 px width and with keyboard only, with visible focus states, consistent with WCAG requirements already adopted by the project.
 - **FR-036**: The period selector MUST be a native HTML form with visible labels; any JavaScript MUST live in a reusable module with no inline handlers.
 - **FR-037**: The Reports page MUST NOT contain any control that creates, edits, completes, deletes, clones, or categorizes TODOs.
-- **FR-038**: The page MUST document the streak rule and the "same elapsed length" comparison rule in accessible text.
+- **FR-038**: The page MUST document the streak rule and the comparison-length rule (equal elapsed length where possible, shorter baseline used in full and disclosed) in accessible text.
 
 ### 3.4 Data and behavior
 
@@ -334,6 +360,7 @@ As the App User, I want the report to be accurate, accessible, and honest about 
 - **FR-043**: The report MUST be read-only and MUST NOT write to Redis.
 - **FR-044**: The range query MUST use `SCAN` or an equivalent incremental iteration and MUST NOT use `KEYS` in production paths.
 - **FR-045**: The selected window and both comparison baselines MUST be fetched in a single bounded range read per request.
+- **FR-046**: A user-created category named "Uncategorized" (case-insensitive) MUST be merged into the synthetic Uncategorized bucket, with an accessible footnote explaining that the bucket includes a real category of that name.
 
 ---
 
@@ -370,11 +397,12 @@ Let `L` be the number of calendar days in `E` (the elapsed length of the selecte
 
 | Baseline | Window | Rule |
 | :-- | :-- | :-- |
-| Previous equivalent | The period of the same mode immediately before the selected period, starting at its own first day, for `L` days | Week: previous Monday–Sunday. Month: previous calendar month. Quarter: previous calendar quarter. Year: previous calendar year. All are entirely past, so no clipping beyond `L` is needed. |
-| Same period last year | Shift `D` back one calendar year, resolve the same mode, then take `L` days from that window's start | Feb 29 clamps to Feb 28 in non-leap years. A week is the calendar week containing the shifted date, not an ISO week-number lookup. |
+| Previous equivalent | The period of the same mode immediately before the selected period, starting at its own first day, for `min(L, baseline length)` days | Week: previous Monday–Sunday. Month: previous calendar month. Quarter: previous calendar quarter. Year: previous calendar year. All are entirely past; a shorter baseline is used in full. |
+| Same period last year | Shift `D` back one calendar year, resolve the same mode, then take `min(L, baseline length)` days from that window's start | Feb 29 clamps to Feb 28 in non-leap years. A week is the calendar week containing the shifted date, not an ISO week-number lookup. |
 
 - Both baselines are always shown except in **year mode**, where the previous year is also the same period last year; show one baseline labeled "Previous year (same period last year)".
-- Each baseline window is **capped at its own period end**: take `min(L, baseline period length)` days from the baseline's first day. A shorter baseline is used in full and never spills into the selected period (for example, a 31-day March compared with a 28-day February).
+- Each baseline window is **capped at its own period end**: take `min(L, baseline period length)` days from the baseline's first day, and disclose both actual windows in the comparison label. A shorter baseline is used in full and never spills into the selected period (for example, a 31-day March compared with a 28-day February).
+- When the baseline is shorter, the report states that the comparison is not equal-length; it never presents the delta as if both windows had the same length.
 - If `E` is empty (future-only period), both comparisons are unavailable.
 - A baseline with zero planned TODOs shows "no data" and no delta.
 - Comparison windows are loaded together with the selected window in one repository read (FR-045).
@@ -395,7 +423,7 @@ Let `L` be the number of calendar days in `E` (the elapsed length of the selecte
 | Weekday pattern | Planned/completed/rate grouped by the TODO's Monday-based weekday (1–7) over `E` |
 | Comparison rate | Completion rate computed for the baseline window |
 | Rate difference | Selected rate − baseline rate, in percentage points; whole numbers; "no data" when the baseline has 0 planned |
-| Streak | Consecutive calendar days ending at the reference described below, each with ≥1 recorded TODO and 100% done. Any day with no records or any pending TODO breaks it. |
+| Streak | Consecutive calendar days ending at the reference described in 4.5, each with ≥1 recorded TODO and 100% done. Any day with no records or any pending TODO breaks it, except an in-progress today (4.5). |
 | Rate rounding | Nearest whole percent, halves rounded up; exact counts always shown |
 
 ### 4.5 Streak rule
@@ -407,7 +435,8 @@ Let `L` be the number of calendar days in `E` (the elapsed length of the selecte
   - The result is the number of consecutive perfect days.
 - **Past period (period ends before today)**: the streak ends at the period's last day and follows the same walk-back rule.
 - **Future-only period**: no streak is shown.
-- The streak is a global, date-based metric, not a count of perfect days inside the period.
+- The streak is a global, date-based metric (Product Owner decision), not a count of perfect days inside the period. It may span beyond the selected period.
+- **Today appears in the rate and the streak differently by design**: today's pending TODOs count in the completion rate, while an in-progress today does not break the streak. The UI labels this explicitly (FR-028).
 - The rule MUST be documented on the page (FR-038).
 
 ### 4.6 Ordering and granularity
@@ -424,7 +453,7 @@ Let `L` be the number of calendar days in `E` (the elapsed length of the selecte
 
 These findings constrain what "performance" can mean and must be reflected in the UI wording.
 
-1. **No completion timestamp.** A TODO stores only its planned `date` and a current `is_done` flag. The report therefore measures adherence to the planned date, not the moment of completion. Wording must say "completed for that day", never "completed on time at 14:32".
+1. **No completion timestamp.** A TODO stores only its planned `date` and a current `is_done` flag. The report therefore measures adherence to the planned date, not the moment of completion. Wording must say "completed for that day", never "completed on time at 14:32". The Product Owner accepted this as the definition of performance for this release; completion-time analytics remain out of scope (Section 9).
 2. **No creation/edit history.** Editing a past day changes the report immediately; there is no audit trail. The report is a live view, not an immutable historical record.
 3. **No deletion.** TODOs cannot be deleted today, so there is no "cancelled" state to exclude. Only recorded hashes exist; untouched empty rows are not persisted.
 4. **Cloning creates independent TODOs.** A cloned TODO has no link to its source, so recurring-task performance across clones cannot be measured. Clones are correctly counted on the target date as newly planned work.
@@ -466,6 +495,7 @@ These findings constrain what "performance" can mean and must be reflected in th
 - No TODOs at all in the period → zeros, 0%, explicit empty message, no error.
 - Period entirely in the future → planned-ahead count only, no rate, no comparison, no streak.
 - Period partially in the future (this week/month/quarter/year) → future TODOs shown only as planned ahead; rate uses elapsed days.
+- Current week default → all seven days are shown; days after today are marked and their TODOs count only as planned ahead.
 - Today has TODOs still pending → counted as pending and labeled in progress; today does not break the streak through yesterday.
 - Today is fully done → today extends the streak.
 - Yesterday had no records → current streak is 0 unless today is active and perfect.
@@ -473,14 +503,14 @@ These findings constrain what "performance" can mean and must be reflected in th
 - A quarter's first or last week is partial → the clipped week bucket counts only dates inside the quarter.
 - Leap year → 2028 has 366 days; Feb 29 is a valid reference date.
 - "Same period last year" for Feb 29 → clamp to Feb 28 in the non-leap year; never panic.
-- A baseline period is shorter than the selected period's elapsed length (for example, March 1–31 vs. February) → use the whole baseline, capped at its own end; never borrow days from the selected period.
+- A baseline period is shorter than the selected period's elapsed length (for example, March 1–31 vs. February) → use the whole baseline, capped at its own end; never borrow days from the selected period. The comparison label discloses the actual windows and states that the lengths differ.
 - A baseline period has no records → "no data", no delta.
 - Year mode → previous year and same period last year coincide; render one baseline.
 - Partially elapsed period → both baselines truncated to the same number of elapsed days; the page says so.
 - A custom range or `period=day` is requested via URL → normalize to week and do not error.
 - A malformed or impossible date → fall back to today with an accessible notice.
 - Custom/preset parameters (`start`, `end`, rolling days) → ignored.
-- A category named "Uncategorized" → see open question 1; behavior must be documented either way.
+- A category named "Uncategorized" (any case) → merged into the synthetic Uncategorized bucket, with a footnote explaining that the bucket includes a real category of that name.
 - TODOs with a stored date that disagrees with the key date → the stored `date` is authoritative for the report, consistent with `Todo::from_fields`.
 - Malformed keys or hashes → ignored, never counted, never fatal.
 - Duplicate hashes returned by `SCAN` → deduplicated before counting.
@@ -520,7 +550,7 @@ These findings constrain what "performance" can mean and must be reflected in th
 - Data volume stays in the low thousands of hashes; a scan-based range read is acceptable even across three years.
 - The existing visual language (progress ring, single accent, neutral states) is the reference for the report's design.
 - Existing categories and TODOs may be edited retroactively; the report reflects the latest state by design.
-- Comparison baselines are meaningful to the user even when their volume differs from the selected period, because both are matched to the same elapsed length and both show counts.
+- Comparison baselines are meaningful to the user even when their volume differs from the selected period, because both are matched to the same elapsed length where possible (a shorter baseline is used in full and disclosed) and both show counts.
 - All five stories are delivered together; the build order is a sequencing aid, not a scope split.
 
 ---
@@ -545,21 +575,23 @@ These findings constrain what "performance" can mean and must be reflected in th
 | D-14 | All five user stories ship in the first release. | The user chose the full scope; no deferral is planned. |
 | D-15 | Comparison shows both the previous equivalent period and the same period last year. | The user's explicit choice; direction over time is the point of the report. |
 | D-16 | Year mode shows a single combined baseline. | Previous year and same period last year are identical; duplicating them is noise. |
-| D-17 | Comparison baselines are truncated to the selected period's elapsed length, capped at each baseline's own length. | Comparing a Tuesday with a full previous week would be misleading; the cap prevents a 31-day March from spilling into a 28-day February. |
+| D-17 | Comparison baselines are truncated to the selected period's elapsed length, capped at each baseline's own length, and the actual windows are disclosed. | Comparing a Tuesday with a full previous week would be misleading; the cap prevents a 31-day March from spilling into a 28-day February, and disclosure prevents a mismatched delta from looking equal-length. |
 | D-18 | A baseline with no data shows "no data", not a 0% delta. | Avoids inventing performance where none was recorded. |
 | D-19 | Streak breaks on any empty or imperfect calendar day; today is exempt while in progress. | Honest consistency metric that does not punish an unfinished today. |
 | D-20 | Streak is contextual: current for periods including today, as of period end for past periods. | Keeps the metric relevant to the period being viewed. |
 | D-21 | Trend granularity is day for week/month, week for quarter, month for year; bars with text equivalents. | Keeps charts readable and accessible at every span. |
 | D-22 | Today is labeled in progress and counts as pending. | The user's explicit choice; pending today is not failure. |
 | D-23 | No CSV export, no overdue panel, no rolling presets. | Explicit non-goals from the interview; keeps the module read-only and date-scoped. |
+| D-24 | Week periods are full Monday–Sunday; evaluation runs through today, and future days are shown and counted only as planned ahead. | Resolves the FR-005/FR-006 contradiction and keeps the week definition consistent with the other calendar periods. |
+| D-25 | A real category named "Uncategorized" merges into the synthetic bucket, with an accessible footnote. | Keeps the breakdown complete without duplicating a confusing label; disclosure preserves transparency. |
+| D-26 | Planned-date adherence is the accepted definition of performance for this release. | The schema has no completion timestamp; adding one is a separate migration and feature. |
 
 ---
 
 ## 12. Open Questions (non-blocking)
 
-1. **Category name collision with "Uncategorized"**: if the user creates a category literally named that, should it merge with the synthetic bucket or be shown separately? Proposed: merge under "Uncategorized", with a footnote explaining that it includes a real category of the same name. Decide before implementation.
-2. **Streak display when it is zero**: show "0 days" or a neutral "No active streak"? Proposed: "0 days" with the rule note, to stay consistent with the numeric summary.
-3. **Comparison delta formatting**: show "+12 pts" / "−5 pts" or "12 percentage points"? Proposed: "12 pts" with an accessible full-text equivalent. Cosmetic; decide during UI implementation.
+1. **Streak display when it is zero**: show "0 days" or a neutral "No active streak"? Proposed: "0 days" with the rule note, to stay consistent with the numeric summary.
+2. **Comparison delta formatting**: show "+12 pts" / "−5 pts" or "12 percentage points"? Proposed: "12 pts" with an accessible full-text equivalent. Cosmetic; decide during UI implementation.
 
 ---
 
@@ -573,7 +605,9 @@ These findings constrain what "performance" can mean and must be reflected in th
 - **SC-006**: The page is keyboard-operable and readable at 360 px, with no horizontal scrolling and no color-only meaning.
 - **SC-007**: 100% of the metric rules in Section 4 are covered by automated tests.
 - **SC-008**: The user can answer "how did this period go, am I improving, and where did my effort go?" within 10 seconds of opening the page.
-- **SC-009**: Comparison deltas use the same elapsed length on both sides (capped at each baseline's own length) in 100% of partially elapsed periods.
+- **SC-009**: Comparison deltas use the same elapsed length where the baseline is long enough; when it is shorter, the full baseline is used and the actual windows are disclosed in 100% of tested cases.
+- **SC-010**: A real category named "Uncategorized" is merged into the synthetic bucket and disclosed in 100% of cases.
+- **SC-011**: A current-week report shows all seven days and counts future TODOs only as planned ahead in 100% of cases.
 
 ---
 
@@ -603,6 +637,7 @@ No P2/P3 deferral: the user chose the full scope, so the estimate covers every s
 - [ ] `cargo fmt`, `cargo clippy` (no warnings), `cargo test`, and the release build are green.
 - [ ] Cross-compilation for `arm-unknown-linux-gnueabihf` succeeds.
 - [ ] Metric, period-boundary, comparison, streak, and bucket rules in Section 4 have automated tests.
+- [ ] Week-default full-period display, comparison-window disclosure, and the "Uncategorized" merge have automated tests.
 - [ ] No new crate without a written justification.
 - [ ] Single stylesheet, no inline styles, no per-page scripts.
 - [ ] README and AGENTS.md updated with the route, periods, comparison rule, streak rule, and manual test steps.
