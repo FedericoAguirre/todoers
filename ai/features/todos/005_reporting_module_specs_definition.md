@@ -98,6 +98,28 @@ These resolutions are reflected in Sections 1.4, 1.5, 3, 6, 7, 8, 9, 11, 13, and
 - Model: DeepSeek V4.1 Flash Free
 - Notes: Sr Software Architect review; implementation decisions, technical specification, and doc updates.
 
+### 0.4 Backlog Interaction (2026-12-03)
+
+The Tech Lead and the Sr developer group converted this specification into an executable backlog at `ai/features/todos/005_reporting_module_backlog/`. The backlog follows Section 7 without modification and covers all 48 functional requirements and NFR-001–NFR-009.
+
+- **21 tasks**, each 10–55 minutes, all far below the 480-minute split threshold.
+- **575 minutes total**, matching the Section 14 envelope with the same scope.
+- **Coverage**: all 48 functional requirements (FR-001–FR-048) and NFR-001–NFR-009, mapped task-by-task in the backlog's traceability table.
+- **Nine-developer plan**: seven implementation lanes plus two floating reviewers/QA. File serialization (the service and view files) is the binding constraint, not headcount.
+- **Planned elapsed**: about 230 minutes. The critical path is the service chain (195 min) → macOS UAT (215) → Pi smoke (230).
+- **Gates**: G1 data, G2 dates, G3 service, G4 HTTP, G5 UI, G6 release. Each gate has an explicit exit criterion.
+- No production code was written for this entry; it is planning only.
+
+**Timing record:**
+- Feature: `005_reporting_module_backlog`
+- Start: 2026-12-03 19:37:02
+- End: 2026-12-03 19:49:54
+- Elapsed: 12 m 52 s (estimate 60 min)
+- Estimate: 60 minutes
+- Spec misses: 0
+- Model: DeepSeek V4.1 Flash Free
+- Notes: backlog decomposition, nine-developer plan, traceability, and documentation; no production code.
+
 ---
 
 ## 1. Business Analyst Interaction — 7 W Framework
@@ -208,7 +230,7 @@ The 7 W framework is applied as **Who, What, When, Where, Why, Which, How**. Eac
 
 - **Architecture**: strict MVC, unchanged. `Route/Axum handler → Reports controller → Reporting service → Repository`. No Redis command in the controller or the template. Aggregation happens in the service; the repository only fetches TODOs for a date range.
 - **Data access**: add one whole-history read to the persistence boundary, `list_all()` returning `Result<Vec<Todo>, RepositoryError>`, implemented for both the Redis and in-memory repositories. The Redis implementation scans key names with `SCAN` (never `KEYS` on the Pi), parses the date from `todo:YYYYMMDD:priority:N`, deduplicates keys, ignores malformed keys, and fetches hashes in pipelined batches. The service filters the selected period, both baselines, and the streak in memory. No new index key and no write-path change, so existing data works immediately.
-- **One bounded read per request**: the selected window and both comparison baselines overlap. The service computes the earliest start and latest end, asks the repository once, and buckets the result for the selected period and each baseline. No per-baseline scan.
+- **One whole-history read per request**: the selected window, both comparison baselines, and the global streak are all derived from one `list_all()` read. The service buckets the result in memory; there is no per-baseline or per-window scan (Section 7.3).
 - **Why not an index**: the app is single-user and small. A year report with both baselines and an exact global streak reads the recorded history in one keyspace scan (roughly 6,500 hashes at six TODOs per day for three years). An index would need migration/backfill and would add a write on every save, which is a bigger risk than the scan. Revisit only if measured performance fails the target (Section 7.12).
 - **Caching**: none. Compute per request. Target ≤ 350 ms for a year report with both baselines on the Raspberry Pi.
 - **Frontend**: server-rendered HTML; HTMX handles the period change and no inline handlers are used, so no new JavaScript module is required. No chart library. The trend is a server-rendered SVG built once by `report_chart_view` and reused for the downloadable file, with a text-equivalent data table. Bars have text equivalents, tables have captions and scoped headers, and the rate is announced as text. No information relies on color alone.
@@ -446,7 +468,7 @@ Let `L` be the number of calendar days in `E` (the elapsed length of the selecte
 | Planned ahead | Count of recorded TODOs dated in `F` |
 | Completed | Count of evaluated TODOs with `is_done = true` |
 | Pending | Planned (evaluated) − Completed |
-| Completion rate | `round(Completed / Planned(evaluated) × 100)`; 0 when planned is 0 |
+| Completion rate | `round(Completed / Planned(evaluated) × 100)`; 0 when planned is 0 **and the period has an elapsed window**; no rate for a future-only period |
 | Active days | Distinct dates in `E` with at least one recorded TODO |
 | Perfect days | Distinct active days where every recorded TODO is done |
 | Days without records | Calendar days in `E` minus active days |
@@ -539,7 +561,7 @@ Strict flow: `Route → Controller → Service → Repository → Redis`. The se
 | :-- | :-- | :-- |
 | `src/models/report.rs` | new | `Period`, `Window`, `Report`, `Bucket`, `Comparison`, `DayStats`, `Notice` (typed, no HTML). |
 | `src/models/mod.rs` | edit | Register `report`. |
-| `src/services/report_period.rs` | new | Pure period math: parse, resolve `period_start`/`period_end`, elapsed end, both baseline windows, trend bucket boundaries, leap-day shift. No I/O. |
+| `src/services/report_period.rs` | new | Pure period math: parse, `resolve(period, reference, today)` returning the window (`start`, `end`, `elapsed_end`) plus both baseline windows, trend bucket boundaries, leap-day shift. No I/O. |
 | `src/services/report_service.rs` | new | Pure aggregation: build `Report` from `(Period, reference, today, &[Todo])`. All Section 4 rules, rounding, grouping, ordering, streak, comparisons, notices. |
 | `src/services/mod.rs` | edit | Register both modules. |
 | `src/data/error.rs` | new | `RepositoryError` with `Display` + `std::error::Error`; no panic, no `anyhow`. |
@@ -600,8 +622,9 @@ pub fn build(period: Period, reference: NaiveDate, today: NaiveDate, todos: &[To
 ```
 
 - Everything here is pure and synchronous: no Redis, no clock reads (`today` is injected), no HTML. This makes every Section 4 rule testable without a server.
-- `report_period::resolve(period, reference)` returns `Window { start, end, elapsed_end }` and the two baseline windows, including the `min(L, baseline length)` cap and the Feb 29 shift. It is the only place that computes boundaries; the controller, view, and SVG never recompute dates.
-- `Report` exposes typed `Notice` values (`TodayInProgress`, `BaselineLengthDiffers { .. }`, `NoTodos`, `PlannedAheadOnly`, `UncategorizedMerged`, `FutureOnly`) instead of preformatted sentences, so wording stays in the view layer and is escaped once.
+- `report_period::resolve(period, reference, today)` returns the `Window { start, end, elapsed_end }` and the two baseline windows, including the `min(L, baseline length)` cap and the Feb 29 shift. `today` is what makes `elapsed_end` and the capped baselines well-defined. It is the only place that computes boundaries; the controller, view, and SVG never recompute dates.
+- `Report` exposes typed `Notice` values (`TodayInProgress`, `InvalidDate`, `BaselineLengthDiffers { .. }`, `NoTodos`, `PlannedAheadOnly`, `UncategorizedMerged`, `FutureOnly`) instead of preformatted sentences, so wording stays in the view layer and is escaped once.
+- `Report.rate` is `None` only for a future-only period (no elapsed window); an elapsed window with zero planned TODOs is `Some(0)` (§4.4, D-11). Baseline and bucket rates are `None` when their own planned count is zero.
 - Ordering and granularity from Section 4.6 are applied here, not in the template.
 
 ### 7.6 Controller and routes
@@ -780,7 +803,7 @@ No live Redis is needed for `cargo test`; the memory repository and the failing 
 | D-08 | The completion rate is aggregate completed ÷ planned, not an average of daily rates. | The user's explicit choice; it reflects total workload. |
 | D-09 | Range reads use `SCAN` with no index or cache. | Single-user scale; avoids backfill and extra writes; keeps the Pi safe from `KEYS`. |
 | D-10 | Reports are read-only and computed per request. | Simple, predictable, and consistent with the app's server-rendered model. |
-| D-11 | A period with zero TODOs shows zeros and a neutral empty state, not an error. | Matches the gadget's existing empty behavior and avoids false failure signals. |
+| D-11 | A period with an elapsed window but zero TODOs shows zeros and a neutral empty state, not an error; a future-only period shows no rate. | Matches the gadget's existing empty behavior and avoids false failure signals while keeping US-1's future-only rule. |
 | D-12 | Missing/unknown period normalizes to week; invalid date falls back to today with a notice. | Predictable, accessible failure handling with no 5xx. |
 | D-13 | No new crate expected; visuals are HTML/CSS/SVG in the single stylesheet. | Fits the project's dependency and design rules. |
 | D-14 | All five user stories ship in the first release. | The user chose the full scope; no deferral is planned. |
@@ -842,7 +865,7 @@ No live Redis is needed for `cargo test`; the memory repository and the failing 
 | Repository whole-history read (`SCAN` + pipelined `HGETALL`, dedupe, error type, memory repo) and tests | 70 |
 | Reporting service: period/quarter resolution, metrics, comparison windows, streak, weekday pattern, trend buckets, tests | 165 |
 | Controller, two routes, normalization, invalid-date handling, HTMX/full-page split, 503 page | 45 |
-| Reports view: period form, summary card, comparison and streak blocks, category table, detail table, responsive/a11y | 100 |
+| Reports view: period form, summary card (including streak), comparison and category tables, detail table, responsive/a11y | 100 |
 | Trend: server-rendered SVG, text-equivalent table, download endpoint and headers, tests | 85 |
 | Empty, future-only, and invalid states | 25 |
 | Nav integration, active state, URL/HTMX behavior | 25 |
