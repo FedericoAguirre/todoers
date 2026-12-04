@@ -1,6 +1,6 @@
 # todoers
 
-A small server-side rendered daily TODO application. Two dedicated pages are reachable from the navigation menu: **Todos** (the default landing page) for picking a day, filling in up to six priority-ordered tasks, assigning categories and marking tasks done, and **Categories** for creating, listing and deleting the shared category catalog. Every TODO edit is saved immediately — there is no save button.
+A small server-side rendered daily TODO application. Three pages are reachable from the navigation menu: **Todos** (the default landing page) for picking a day, filling in up to six priority-ordered tasks, assigning categories and marking tasks done; **Categories** for creating, listing and deleting the shared category catalog; and **Reports** for reading completion performance over a week, month, quarter or year. Every TODO edit is saved immediately — there is no save button.
 
 Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the shared category catalog is the unique set `category:list`.
 
@@ -9,11 +9,11 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 - **Language**: Rust (edition 2024)
 - **Web framework**: Axum 0.8 (server-side rendered HTML), Tokio runtime
 - **Storage**: Redis 6.2+ via the `redis` crate (async/Tokio)
-- **Frontend**: HTMX 2 (vendored), Tailwind CSS (single generated stylesheet), ES modules in `static/js/`
+- **Frontend**: HTMX 2 (vendored), Tailwind CSS (one served stylesheet, `static/styles.css`), ES modules in `static/js/`; charts are server-rendered SVG with no chart library
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
 - **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries
 
-The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules.
+The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. Reports read the history with one `SCAN` pass (`COUNT 500`) plus pipelined `HGETALL` batches — never `KEYS` and never one round trip per hash — and compute every metric per request with no cache or index.
 
 ## Setup
 
@@ -37,8 +37,11 @@ On startup the app connects to Redis and seeds the catalog with `Shopping`, `Hom
 ### Build and run
 
 ```bash
-# Optional: regenerate the single stylesheet from tailwind.css
-npx tailwindcss -i tailwind.css -o static/styles.css --minify
+# Caution: tailwind.css currently holds only tokens and directives, while
+# static/styles.css also holds the project's custom rules. Regenerating today
+# would drop those rules, so edit static/styles.css (and mirror new tokens in
+# tailwind.css) until the two sources are reconciled.
+# npx tailwindcss -i tailwind.css -o static/styles.css --minify
 
 # Build and run (listens on 0.0.0.0:3000)
 export REDIS_URL=redis://192.168.100.254:6379
@@ -54,7 +57,9 @@ Below the TODO list, the **Clone day** control copies the selected day's TODOs t
 
 Above the TODO list, the **progress gadget** shows the selected day's total, completed and pending TODOs next to a completion ring with the percentage in the middle. The figures stay neutral and Completed carries a check mark, so the states do not rely on color alone; the ring and percentage remain the only accent color. The counts are computed on the server from the day's recorded TODOs, and adding, clearing or completing a TODO refreshes the gadget immediately through an HTMX out-of-band swap — no full page reload. The gadget's live region announces count changes to screen readers. A day with no recorded TODOs shows zeros and an empty ring instead of an error.
 
-The navigation menu is rendered on both pages. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
+The navigation menu is rendered on every page. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed, and the Reports link opens `/reports`. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
+
+The **Reports** page summarizes completion performance for a week, month, calendar quarter or calendar year, defaulting to the current week. It shows planned, completed and pending counts, a completion rate, active and perfect days, the perfect-day streak, a category breakdown, a weekday pattern, a trend and a comparison against the previous equivalent period and the same period last year. Future-dated TODOs count only as "planned ahead"; today's pending TODOs lower the rate but are labeled "in progress" and do not break the streak. Changing the period submits the same page through HTMX; with JavaScript disabled the form still works. The trend is a server-rendered SVG with a text-equivalent data table, and **Download chart (SVG)** saves a self-contained image with the period and completion rate — the only export, since CSV/PDF data exports remain out of scope.
 
 For a quick local Redis without touching a shared instance:
 
@@ -101,6 +106,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 
    The day view shows the task with priority 1, an unchecked box, weekday 4, and Shopping pre-selected.
 8. **Progress gadget** — open a day with recorded TODOs and confirm the gadget above the list shows the total, completed and pending counts plus the completion ring and percentage. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Add a description to an empty row and confirm the total increases immediately; clear it and confirm the total drops. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
+9. **Reports** — record TODOs on a few days of the current week (some done, some pending, at least one empty category) and on the same week one year earlier. Open `/reports` and confirm the summary, day-by-day trend, category breakdown, weekday pattern and both comparisons. Switch to month, quarter and year and confirm the trend granularity changes (day, day, Monday-based week, month) and the year mode shows a single baseline. Check that future-dated TODOs appear only under "planned ahead", that today is labeled in progress, and that a category named `Uncategorized` is merged with a footnote. Use the keyboard only to change the period, then activate **Download chart (SVG)** and open the saved file: it must show the period label, the completion rate and the bars with no missing text.
 
 ### Verify persistence directly in Redis
 
@@ -119,6 +125,8 @@ curl http://localhost:3000/                       # Todos page (today)
 curl 'http://localhost:3000/?date=2026-11-26'     # Todos page for a specific day
 curl http://localhost:3000/day/2026-11-26
 curl http://localhost:3000/categories             # Categories page
+curl 'http://localhost:3000/reports?period=week'   # Reports page (current week)
+curl -OJ 'http://localhost:3000/reports/trend.svg?period=month&date=2026-11-15'
 curl -L 'http://localhost:3000/day?date=2026-11-27'
 
 curl -X PATCH -d 'todo=Buy+supplies+for+the+Raspberry+Pi' \
