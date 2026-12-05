@@ -1,6 +1,6 @@
 # todoers
 
-A small server-side rendered daily TODO application. Three pages are reachable from the navigation menu: **Todos** (the default landing page) for picking a day, filling in up to six priority-ordered tasks, assigning categories and marking tasks done; **Categories** for creating, listing and deleting the shared category catalog; and **Reports** for reading completion performance over a week, month, quarter or year. Every TODO edit is saved immediately — there is no save button.
+A small server-side rendered daily TODO application. Four pages are reachable from the navigation menu: **Todos** (the default landing page) for picking a day, filling in up to six priority-ordered tasks, assigning categories and marking tasks done; **Categories** for creating, listing and deleting the shared category catalog; **Reports** for reading completion performance over a week, month, quarter or year; and **Import** for loading monthly Markdown history. Every TODO edit is saved immediately — there is no save button.
 
 Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the shared category catalog is the unique set `category:list`.
 
@@ -61,6 +61,8 @@ The navigation menu is rendered on every page. The active entry is highlighted a
 
 The **Reports** page summarizes completion performance for a week, month, calendar quarter or calendar year, defaulting to the current week. It shows planned, completed and pending counts, a completion rate, active and perfect days, the perfect-day streak, a category breakdown, a weekday pattern, a trend and a comparison against the previous equivalent period and the same period last year. Future-dated TODOs count only as "planned ahead"; today's pending TODOs lower the rate but are labeled "in progress" and do not break the streak. Changing the period submits the same page through HTMX; with JavaScript disabled the form still works. The trend is a server-rendered SVG with a text-equivalent data table, and **Download chart (SVG)** saves a self-contained image with the period and completion rate — the only export, since CSV/PDF data exports remain out of scope.
 
+The **Import** page (`/import`) loads 1 to 3 monthly Markdown files through a multi-file picker (or the same service through the REST API). A file declares its month with `# TODOS YYYYMM` and each day with `## YYYYMMDD - Weekday`; every TODO is `- [ ] N. Description | Category`, where `[x]`/`[X]` means done and the category is optional. The day date is authoritative: the weekday is recomputed, and a Spanish weekday-name mismatch is only a warning. A file with any syntax error is rejected as a whole with line-level messages and writes nothing, while valid files in the same request still import. Importing a date replaces that date's stored TODOs (the source is not merged, so re-importing a corrected month is idempotent); dates absent from the upload are untouched. New categories are added to the shared catalog. The page lists every file processed in the current view with its status, month, day/TODO counts, categories added, warnings and errors.
+
 For a quick local Redis without touching a shared instance:
 
 ```bash
@@ -107,6 +109,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
    The day view shows the task with priority 1, an unchecked box, weekday 4, and Shopping pre-selected.
 8. **Progress gadget** — open a day with recorded TODOs and confirm the gadget above the list shows the total, completed and pending counts plus the completion ring and percentage. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Add a description to an empty row and confirm the total increases immediately; clear it and confirm the total drops. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
 9. **Reports** — record TODOs on a few days of the current week (some done, some pending, at least one empty category) and on the same week one year earlier. Open `/reports` and confirm the summary, day-by-day trend, category breakdown, weekday pattern and both comparisons. Switch to month, quarter and year and confirm the trend granularity changes (day, day, Monday-based week, month) and the year mode shows a single baseline. Check that future-dated TODOs appear only under "planned ahead", that today is labeled in progress, and that a category named `Uncategorized` is merged with a footnote. Use the keyboard only to change the period, then activate **Download chart (SVG)** and open the saved file: it must show the period label, the completion rate and the bars with no missing text.
+10. **Import** — open `/import` and choose `ai/features/todos/006_import_todos/TODOS - 202511.md`. Confirm the summary reports one imported file, 30 days, 139 TODOs and the categories added, and that the file list shows those figures. Open `/day/2025-11-01` and confirm the imported rows and done states. Change one imported TODO in Redis, re-import the same file, and confirm the date was replaced (no duplicate) and other dates were untouched. Upload a file with a broken TODO line and confirm it is rejected with a line number, reports zeros, and writes nothing; then upload it together with a valid file and confirm only the valid file imports. Try four files and confirm the request is refused with a clear message. Repeat the import with keyboard only at 360 px width.
 
 ### Verify persistence directly in Redis
 
@@ -127,6 +130,7 @@ curl http://localhost:3000/day/2026-11-26
 curl http://localhost:3000/categories             # Categories page
 curl 'http://localhost:3000/reports?period=week'   # Reports page (current week)
 curl -OJ 'http://localhost:3000/reports/trend.svg?period=month&date=2026-11-15'
+curl http://localhost:3000/import                  # Import page
 curl -L 'http://localhost:3000/day?date=2026-11-27'
 
 curl -X PATCH -d 'todo=Buy+supplies+for+the+Raspberry+Pi' \
@@ -141,6 +145,54 @@ curl -X POST -d 'source=2026-11-26&target=2026-12-01' http://localhost:3000/todo
 curl -X POST -d 'name=Errands' http://localhost:3000/categories
 curl -X DELETE 'http://localhost:3000/categories/Home%20%26%20Garden'
 ```
+
+### Import REST API
+
+`POST /api/import` accepts `multipart/form-data` with 1 to 3 `files` parts. Each part must be a `.md` or `.markdown` file (UTF-8, at most 2 MB). The multipart body is capped at 10 MB. The web page posts to `POST /import` and renders the same per-file result; both entry points share one parser and one import service.
+
+```bash
+curl -F 'files=@TODOS - 202511.md;type=text/markdown' \
+     -F 'files=@TODOS - 202602.md;type=text/markdown' \
+     http://localhost:3000/api/import
+```
+
+Upload a full quarter from `~/Documents/Mapas/TODOS`. Quote each `-F` value so the spaces in the file names are kept, and use `$HOME` so the shell expands the home directory:
+
+```bash
+curl -F "files=@$HOME/Documents/Mapas/TODOS/TODOS - 202601.md;type=text/markdown" \
+     -F "files=@$HOME/Documents/Mapas/TODOS/TODOS - 202602.md;type=text/markdown" \
+     -F "files=@$HOME/Documents/Mapas/TODOS/TODOS - 202603.md;type=text/markdown" \
+     http://localhost:3000/api/import
+```
+
+Successful and partially successful responses use this shape (line-level problems are listed in `errors`):
+
+```json
+{
+  "status": "imported",
+  "imported_files": 2,
+  "rejected_files": 0,
+  "days_imported": 58,
+  "todos_imported": 236,
+  "categories_added": 7,
+  "files": [
+    {
+      "name": "TODOS - 202511.md",
+      "status": "imported",
+      "month": "2025-11",
+      "days": 30,
+      "todos": 139,
+      "categories_added": 7,
+      "warnings": [],
+      "errors": []
+    }
+  ]
+}
+```
+
+`status` is `imported` when every file was written, `partial` when some files were rejected, and `rejected` when none were. HTTP status is `200` when all files import, `422 Unprocessable Entity` when any file is rejected (valid files are still imported), and `400 Bad Request` for request-level problems such as no file, more than 3 files, a non-Markdown/UTF-8 file, or an oversized file. Request-level failures return `{"error":"..."}`.
+
+Import semantics: each imported date replaces that date's stored TODOs; dates not present in the upload are untouched. The day-heading date is authoritative, weekday is recomputed (Monday = 1), and a Spanish weekday-name mismatch is reported as a warning. Priorities are preserved, must be positive and unique within a date. Non-empty categories are added to `category:list` when missing. A file is parsed in full before it is written, so a malformed file writes nothing.
 
 ## Deployment note
 

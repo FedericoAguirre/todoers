@@ -138,6 +138,9 @@ mod tests {
         async fn save(&self, _todo: &Todo) -> Result<(), String> {
             Ok(())
         }
+        async fn delete_for_date(&self, _date: &str) -> Result<(), String> {
+            Ok(())
+        }
         async fn set_done(&self, _date: &str, _priority: u32, _done: bool) -> Result<(), String> {
             Ok(())
         }

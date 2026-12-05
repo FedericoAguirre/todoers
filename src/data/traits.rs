@@ -9,6 +9,8 @@ pub trait TodoRepository: Send + Sync {
     async fn get(&self, date: &str, priority: u32) -> Option<Todo>;
     async fn list_for_date(&self, date: &str) -> Vec<Todo>;
     async fn save(&self, todo: &Todo) -> Result<(), String>;
+    /// Remove every recorded TODO for one date. Other dates are untouched.
+    async fn delete_for_date(&self, date: &str) -> Result<(), String>;
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String>;
     async fn allocate_added_priority(&self, date: &str) -> u32;
     async fn has_recorded(&self, date: &str) -> bool;

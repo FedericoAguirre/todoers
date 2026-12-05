@@ -10,52 +10,6 @@
 
 **Author role**: Product Owner (expert review / refinement)
 
-**Source request (verbatim)**
-
-> As a todoers user, I want to be able to import batch todos, so I can track 2 years of todos history.
->
-> I have 2 years of todos saved in Markdown files.
->
-> ## Markdown files
-> - Every Markdown file has 1 month of tracked todos.
-> - They have groups of todos per weekday.
-> - The files are written in Spanish language.
->
-> - todo examples:
-> ```markdown
-> # TODOS 202507
-> 
-> ---
-> 
-> ## 20250701 - Martes
-> 
-> - [x] 1. Trabajar en Alerts | Laboral
-> - [ ] 2. Trabajar en tooling | Laboral
-> - [x] 3. [[Ejercicio]] | Salud
-> - [x] 4. Ir por Erin | Familiar
-> - [ ] 5. Leer [[Rust]]book | Educación
-> - [ ] 6. Leer Tesis | Educación
-> ```
->
-> The `# TODOS 202507` represents the year and month with format YYYYMM.
-> The `## 20250701 - Martes` represents the day with fotmat YYYYMM and weekday separated by "-".
-> The is_done attribute can be represented by a `[x]` or `[X]`.
-> The todos priority is represented by 1. ... 6.
-> The following text represent the todo description and category separated by "|", respectively.
->
-> ## Rules
-> - The newly detected categories are added to the category catalog.
-> - The imported todos overwrite existent todos and state.
-> - The imported todos follow the actual rules and architecture.
->
-> ## Acceptance criteria
-> - The todoers app has a new accessible webpage to import todos.
-> - I can import todo files by using the webpage or a rest api endpoint.
-> - The documentation is updated. REST API documentation exists.
-> - The import webpage reports a summary of the imported files.
-> - Imports can hold 1 to 3 files at a time.
-> - A list of imported files is visible.
-
 **Scope of this document**: requirements definition only. No production code is included. This is the input for planning and implementation.
 
 ---
