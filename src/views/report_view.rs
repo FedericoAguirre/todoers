@@ -161,7 +161,7 @@ fn render_summary(report: &Report) -> String {
     <div class="report-metric"><dt>Active days</dt><dd>{active}</dd></div>
     <div class="report-metric"><dt>Perfect days</dt><dd>{perfect}</dd></div>
     <div class="report-metric"><dt>Days without records</dt><dd>{without}</dd></div>
-    <div class="report-metric"><dt>Streak</dt><dd>{streak}<span class="hint"> An empty or imperfect day breaks it; an in-progress today does not.{today_note}</span></dd></div>
+    <div class="report-metric report-metric-streak"><dt>Streak</dt><dd>{streak}<span class="hint"> An empty or imperfect day breaks it; an in-progress today does not.{today_note}</span></dd></div>
   </dl>
 </section>"##,
         period = escape(report.period.label()),
@@ -411,5 +411,12 @@ mod tests {
         assert!(body.contains("Week"));
         assert!(body.contains("<time datetime=\"2026-11-30\">2026-11-30</time>"));
         assert!(body.contains("<time datetime=\"2026-12-06\">2026-12-06</time>"));
+    }
+
+    #[test]
+    fn streak_legend_spans_the_full_summary_width() {
+        let body = render_body(&sample_report());
+        assert!(body.contains("class=\"report-metric report-metric-streak\""));
+        assert!(body.contains("An empty or imperfect day breaks it"));
     }
 }
