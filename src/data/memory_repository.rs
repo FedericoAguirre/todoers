@@ -43,6 +43,15 @@ impl TodoRepository for MemoryTodoRepository {
         Ok(())
     }
 
+    async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+        self.rows
+            .lock()
+            .unwrap()
+            .retain(|_, todo| todo.date != date);
+        self.added_sequence.lock().unwrap().remove(date);
+        Ok(())
+    }
+
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
         let mut rows = self.rows.lock().unwrap();
         let key = Todo::key_for(date, priority);

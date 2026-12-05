@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
 };
 
@@ -53,6 +54,17 @@ async fn main() {
         .route(
             "/reports/trend.svg",
             get(controllers::report_controller::trend_svg),
+        )
+        .route(
+            "/import",
+            get(controllers::import_controller::page)
+                .post(controllers::import_controller::upload)
+                .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
+        .route(
+            "/api/import",
+            post(controllers::import_controller::api)
+                .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
         )
         .route(
             "/todos/{date}/{priority}/description",

@@ -1,5 +1,6 @@
 pub mod category_controller;
 pub mod day_controller;
+pub mod import_controller;
 pub mod report_controller;
 pub mod todo_controller;
 

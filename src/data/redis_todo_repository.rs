@@ -81,6 +81,50 @@ impl TodoRepository for RedisTodoRepository {
             .map_err(|error| format!("failed to save TODO: {error}"))
     }
 
+    async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+        let compact = date.replace('-', "");
+        let pattern = format!("todo:{compact}:priority:*");
+        let mut keys = Vec::new();
+        let mut cursor = 0_u64;
+        loop {
+            let mut connection = self.connection.clone();
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to list TODOs for deletion: {error}"))?;
+            for key in found {
+                if is_valid_todo_key(&key) {
+                    keys.push(key);
+                }
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+
+        // Reset the added-row counter so the overwritten day starts clean.
+        keys.push(format!("todo:{compact}:next"));
+
+        if !keys.is_empty() {
+            let mut connection = self.connection.clone();
+            let mut command = redis::cmd("DEL");
+            for key in &keys {
+                command.arg(key);
+            }
+            command
+                .query_async::<()>(&mut connection)
+                .await
+                .map_err(|error| format!("failed to delete TODOs for {date}: {error}"))?;
+        }
+        Ok(())
+    }
+
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
         let mut connection = self.connection.clone();
         redis::cmd("HSET")

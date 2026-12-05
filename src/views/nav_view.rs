@@ -6,6 +6,7 @@ pub enum Active {
     Todos,
     Categories,
     Reports,
+    Import,
 }
 
 /// Shared layout partial: the main navigation menu rendered on every page.
@@ -43,6 +44,11 @@ fn render_with(active: Active, todos_href: &str, oob: bool) -> String {
     } else {
         " class=\"nav-link\""
     };
+    let import_state = if active == Active::Import {
+        " class=\"nav-link is-active\" aria-current=\"page\""
+    } else {
+        " class=\"nav-link\""
+    };
 
     format!(
         r##"<nav id="main-nav" class="main-nav" aria-label="Main navigation"{oob_attribute}>
@@ -50,6 +56,7 @@ fn render_with(active: Active, todos_href: &str, oob: bool) -> String {
     <li><a href="{todos_href}"{todos_state}>Todos</a></li>
     <li><a href="/categories"{categories_state}>Categories</a></li>
     <li><a href="/reports"{reports_state}>Reports</a></li>
+    <li><a href="/import"{import_state}>Import</a></li>
   </ul>
 </nav>"##,
         todos_href = escape(todos_href),
@@ -57,6 +64,7 @@ fn render_with(active: Active, todos_href: &str, oob: bool) -> String {
         todos_state = todos_state,
         categories_state = categories_state,
         reports_state = reports_state,
+        import_state = import_state,
     )
 }
 
@@ -90,6 +98,16 @@ mod tests {
         assert!(
             reports
                 .contains("href=\"/reports\" class=\"nav-link is-active\" aria-current=\"page\"")
+        );
+
+        let import = render(Active::Import, "/");
+        assert!(
+            import.contains("href=\"/import\" class=\"nav-link is-active\" aria-current=\"page\"")
+        );
+        assert!(import.contains(">Import</a>"));
+        assert!(
+            !import.contains(">Categories</a>")
+                || import.contains("href=\"/categories\" class=\"nav-link\"")
         );
     }
 

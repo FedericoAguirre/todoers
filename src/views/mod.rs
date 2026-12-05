@@ -1,6 +1,7 @@
 pub mod category_view;
 pub mod day_view;
 pub mod html;
+pub mod import_view;
 pub mod layout;
 pub mod nav_view;
 pub mod progress_view;

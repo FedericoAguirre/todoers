@@ -23,10 +23,13 @@ Source of truth for AI agents and developers working on the Todoers app.
 | `GET /categories` | Categories page |
 | `GET /reports` | Reports page; returns the report body fragment when `hx-request` is present |
 | `GET /reports/trend.svg` | Downloadable trend chart, served as an SVG attachment |
+| `GET /import` | Import page |
+| `POST /import` | Import 1–3 Markdown files from the web page; HTMX appends the per-file summary |
+| `POST /api/import` | Same import service as the page, returning a JSON summary for the REST API |
 | `POST /todos/clone` | Clone the selected day's TODOs to a target date; re-renders the Todos view for the target date |
-| HTMX fragments | Autosave field edits, `is_done` toggle, progress gadget refresh, report period change |
+| HTMX fragments | Autosave field edits, `is_done` toggle, progress gadget refresh, report period change, import result append |
 
-- **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`, `Reports`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
+- **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`, `Reports`, `Import`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
 
 - **New crates must be fully justified.** Prefer the standard library and what is already in the project. A new dependency needs a one-line reason recorded in the PR (what it does, why nothing in the tree already does it).
 
@@ -41,6 +44,7 @@ Source of truth for AI agents and developers working on the Todoers app.
   - Empty rows are allowed, but a day must have at least one TODO recorded.  
   - The category dropdown on the Todos page always reads from `category:list` on render, so categories created on the Categories page are available immediately. The Todos page keeps the dropdown only — category creation/maintenance lives on the Categories page.  
   - **Clone:** copies description, priority, category; recomputes `weekday` from the target date; forces `is_done = false`. Source day untouched. If the target date already has TODOs, append after the highest existing priority (never overwrite). Cloning is not deduplicated — running it twice creates two copies; the UI confirms count \+ target date. After cloning, the calendar selection follows the target date.  
+  - **Import:** accepts 1–3 UTF-8 `.md`/`.markdown` monthly files (`# TODOS YYYYMM`; `## YYYYMMDD - Weekday`; `- [ ] N. Description | Category`, with `[x]`/`[X]` for done). The day-heading date is authoritative and `weekday` is recomputed (Monday = 1); a Spanish weekday-name mismatch is a warning. Priorities are positive and unique per date, and are preserved even when non-contiguous. A malformed file is rejected with line-level errors and writes nothing; valid files in the same request still import. Import is **day-scoped**: each imported date replaces that date's TODOs (`delete_for_date` then write), dates absent from the upload are untouched, and re-importing the same file is idempotent. Non-empty categories are added to `category:list` case-insensitively. The page and `POST /api/import` share one parser and one service.  
   - **Reports are read-only and scan-based:** one `SCAN` pass (`COUNT 500`, pattern `todo:*:priority:*`) followed by pipelined `HGETALL` batches; never `KEYS`, never one round trip per key, no index and no cache. The service filters periods in memory. Reports never write to Redis.  
   - **No completion timestamp:** a TODO stores its planned `date` and `is_done` only, so reports measure planned-date adherence. Completion-time analytics need their own feature and migration.  
 - **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (192.168.100.254:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
@@ -84,6 +88,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 - **Clone:** "Clone day" control only when the day has TODOs; date picker validates YYYY-MM-DD; clones copy description/priority/category with `is_done = false`; source unchanged; target collisions append, never overwrite; empty day cannot be cloned; after cloning, the screen shows the target date and its cloned TODOs.  
 - **Gadget:** shows total/completed/pending \+ percentage visual; updates immediately on toggle without full reload; empty day shows zeros, no error; read-only.  
 - **Reports:** menu entry active on `/reports`; week/month/quarter/year resolve to the documented calendar windows; today is counted in the rate and exempted from the streak while in progress; both baselines are disclosed with their actual windows; the trend has a text equivalent and a working SVG download; a store failure shows the 503 page, never zeros.
+- **Import:** menu entry active on `/import`; 1–3 files accepted, 4 refused; each file's status, month, day/TODO counts, categories added, warnings and errors are visible and the processed files stay listed in the current view; malformed file rejected with line numbers and writes nothing; valid files in the same request still import; imported dates replace stored TODOs while other dates stay untouched; weekday mismatches warn; categories appear immediately; the REST API returns the documented JSON for success, partial and request errors; keyboard-only use works at 360 px.
 
 ## 8\. Definition of done
 
