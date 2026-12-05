@@ -225,3 +225,31 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .progress-ring-fill { transition: none; }
 }
+
+/* Reports page (server-rendered, single stylesheet). */
+.report-form { display: flex; flex-wrap: wrap; gap: var(--space); align-items: end; margin: 0 0 1rem; }
+.report-form label { font-weight: 600; }
+.report-form select, .report-form .button { padding: 0.5rem 0.7rem; }
+.report-form .button { margin-top: 0; }
+.report-notices { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
+.report-summary { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 1rem; margin-bottom: 1rem; }
+.report-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin: 0; }
+.report-metric dt { color: var(--color-muted); font-size: 0.8rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; }
+.report-metric dd { margin: 0.2rem 0 0; font-size: 1.4rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.report-metric-primary dd { font-size: 2.4rem; color: var(--color-accent); line-height: 1; }
+.report-section { margin: 1.25rem 0; }
+.report-section h2 { margin-bottom: 0.5rem; }
+.report-table { width: 100%; border-collapse: collapse; background: var(--color-surface); border: 1px solid var(--color-border); }
+.report-table th, .report-table td { padding: 0.6rem 0.75rem; border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: top; }
+.report-table th { font-weight: 700; }
+.report-table caption { text-align: left; font-weight: 600; padding: 0.5rem 0; color: var(--color-muted); }
+.report-chart { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 0.5rem; }
+.download-link { color: var(--color-accent); font-weight: 600; }
+@media (max-width: 640px) {
+  .report-form { align-items: stretch; }
+  .report-form label, .report-form select, .report-form .button { width: 100%; }
+  .report-table, .report-table thead, .report-table tbody, .report-table tr, .report-table th, .report-table td { display: block; width: 100%; }
+  .report-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
+  .report-table tr { border-bottom: 1px solid var(--color-border); padding: 0.5rem 0; }
+  .report-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 700; color: var(--color-muted); }
+}

@@ -5,6 +5,7 @@ use super::html::escape;
 pub enum Active {
     Todos,
     Categories,
+    Reports,
 }
 
 /// Shared layout partial: the main navigation menu rendered on every page.
@@ -37,18 +38,25 @@ fn render_with(active: Active, todos_href: &str, oob: bool) -> String {
     } else {
         " class=\"nav-link\""
     };
+    let reports_state = if active == Active::Reports {
+        " class=\"nav-link is-active\" aria-current=\"page\""
+    } else {
+        " class=\"nav-link\""
+    };
 
     format!(
         r##"<nav id="main-nav" class="main-nav" aria-label="Main navigation"{oob_attribute}>
   <ul class="nav-list">
     <li><a href="{todos_href}"{todos_state}>Todos</a></li>
     <li><a href="/categories"{categories_state}>Categories</a></li>
+    <li><a href="/reports"{reports_state}>Reports</a></li>
   </ul>
 </nav>"##,
         todos_href = escape(todos_href),
         oob_attribute = oob_attribute,
         todos_state = todos_state,
         categories_state = categories_state,
+        reports_state = reports_state,
     )
 }
 
@@ -61,7 +69,9 @@ mod tests {
         let todos = render(Active::Todos, "/?date=2026-11-26");
         assert!(todos.contains(">Todos</a>"));
         assert!(todos.contains(">Categories</a>"));
+        assert!(todos.contains(">Reports</a>"));
         assert!(todos.contains("href=\"/?date=2026-11-26\""));
+        assert!(todos.contains("href=\"/reports\""));
         assert!(todos.contains("aria-current=\"page\""));
         assert!(
             todos.contains(">Categories</a>")
@@ -75,6 +85,12 @@ mod tests {
             )
         );
         assert!(categories.contains("href=\"/\""));
+
+        let reports = render(Active::Reports, "/?date=2026-11-26");
+        assert!(
+            reports
+                .contains("href=\"/reports\" class=\"nav-link is-active\" aria-current=\"page\"")
+        );
     }
 
     #[test]
