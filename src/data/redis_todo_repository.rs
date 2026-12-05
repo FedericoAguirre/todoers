@@ -175,7 +175,7 @@ impl TodoRepository for RedisTodoRepository {
                 .await
                 .map_err(|error| RepositoryError::Backend(error.to_string()))?;
 
-            for (key, fields) in chunk.iter().zip(batch.into_iter()) {
+            for (key, fields) in chunk.iter().zip(batch) {
                 if fields.is_empty() {
                     continue;
                 }

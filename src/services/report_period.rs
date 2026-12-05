@@ -64,7 +64,7 @@ pub fn bucket_boundaries(period: Period, window: &Window) -> Vec<(NaiveDate, Nai
                 let bucket_start = std::cmp::max(day, window.start);
                 let bucket_end = std::cmp::min(day + Duration::days(6), window.end);
                 out.push((bucket_start, bucket_end));
-                day = day + Duration::days(7);
+                day += Duration::days(7);
             }
             out
         }

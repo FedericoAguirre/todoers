@@ -892,3 +892,189 @@ Delta from the earlier 500-minute estimate: **+75 minutes**, covering the pipeli
 - [ ] README and AGENTS.md updated with both routes, periods, comparison rule, streak rule, chart-export rule, and manual test steps.
 - [ ] Accessibility and 360 px checks completed.
 - [ ] No 5xx for missing/unknown periods, malformed dates, empty periods, future-only periods, or empty baselines; the only 5xx is the documented 503 page.
+
+---
+
+## 16. Implementation Document — Report Time Window Placement (UI/UX)
+
+**Date**: 2026-12-05  
+**Author role**: Sr Software Architect  
+**Status**: Proposed (implementation-ready)  
+**Related feature**: 005 Reporting Module  
+**Triggered by**: User request — "I want to see the time window either in the summary section or beside the View report button."
+
+### 16.1 Recommendation (selected)
+
+**Place the selected report time window in the Summary section (primary location), directly under the “Summary” heading and above the metrics grid. Do not place it beside the “View report” button.**
+
+This is the first UI/UX recommendation and is the chosen option for implementation.
+
+#### Rationale
+
+| Criterion | Summary section (selected) | Beside “View report” button (rejected) |
+| :-- | :-- | :-- |
+| Meaning/context | Keeps the window next to the numbers it qualifies (rate, planned/completed/pending, streak). Users interpret metrics in the same visual block. | Separates context (form) from results (summary), forcing eye travel back to controls. |
+| Post-action visibility | Remains visible after period changes/HTMX swaps because users scan the results card first. | Easy to miss once attention moves to metrics; feels like control metadata, not report metadata. |
+| Mobile (360 px) | Summary header has room to stack a metadata line without crowding controls. | The form row (`label + select + hidden date + button`) is already tight; a date range will wrap awkwardly and compete with the primary action. |
+| Information hierarchy | The form is the control; Summary is the report focal result. The resolved window is part of the result. | Treats the window as a button annotation rather than report scope. |
+| Accessibility/scanability | Read in logical reading order before metrics; announced in context of the Summary region. | Can be skipped when keyboard/screen-reader users jump to the summary region. |
+
+**Optional secondary (not required):** a compact confirmation line under the form (e.g. `Showing: Week, 2026-11-30–2026-12-06`) may be added later, but it must not replace the Summary placement. If only one location is implemented, implement Summary.
+
+### 16.2 Scope
+
+In scope:
+- Render the selected period time window in the report Summary section.
+- Keep the existing period form behavior unchanged (GET `/reports`, HTMX fragment swap, `period` + `date` inputs).
+- Ensure the window is visible in both full-page and HTMX body-fragment renders (both use `render_body`/`render_summary`).
+- Add/adjust view tests and CSS in the single stylesheet.
+
+Out of scope:
+- Moving or duplicating the window beside the “View report” button.
+- Changing period resolution rules, comparison windows, trend buckets, or service/model calculations.
+- Adding a date-range picker or custom range (non-goal remains in force).
+- New crates, client-side JS, or per-page styles.
+
+### 16.3 UX / Content Specification
+
+#### What to display
+
+Display the **selected report window** (the resolved period window shown by the report), not only the reference date.
+
+- **Label:** period name (`Week` / `Month` / `Quarter` / `Year`).
+- **Range:** `window.start` to `window.end` in ISO date format `YYYY-MM-DD` (consistent with existing app date formatting and unambiguous).
+- **Example:** `Week · 2026-11-30 to 2026-12-06`
+
+Notes:
+- This is the selected calendar window (D-24/F R-005): for the current week it includes all seven Monday–Sunday days; existing notices already explain “today in progress” / future-only / planned-ahead semantics. The window line does not replace those notices.
+- Do not show “evaluated through today” as a replacement for the window; the full selected window is what the user asked to see. Elapsed/future handling remains explained by existing summary/notice copy.
+
+#### Placement and layout
+
+Inside the Summary section (`<section class="report-summary" aria-labelledby="summary-heading">`):
+
+1. `<h2 id="summary-heading">Summary</h2>`
+2. **New window metadata line** (new element)
+3. Existing `<dl class="report-summary-grid">...</dl>`
+
+Visual treatment:
+- Muted, secondary text (`--color-muted`), smaller than metric values and slightly smaller/same as body text.
+- Clear label/value reading order; no color-only meaning.
+- Sits on its own line (block) so it wraps naturally at 360 px.
+- No extra card/border; it is metadata for the existing Summary card.
+
+### 16.4 Markup / Accessibility Specification
+
+Recommended markup:
+
+```html
+<section class="report-summary" aria-labelledby="summary-heading">
+  <h2 id="summary-heading">Summary</h2>
+  <p class="report-window">
+    <span class="report-window-label">Time window</span>:
+    <span class="report-window-period">Week</span>
+    <span aria-hidden="true">·</span>
+    <time datetime="2026-11-30">2026-11-30</time>
+    <span aria-hidden="true">to</span>
+    <time datetime="2026-12-06">2026-12-06</time>
+  </p>
+  <dl class="report-summary-grid">...</dl>
+</section>
+```
+
+Accessibility requirements:
+- Use semantic `<time datetime="YYYY-MM-DD">` for both dates.
+- Keep text readable in plain linear order (“Time window: Week 2026-11-30 to 2026-12-06”).
+- Decorative separators (`·`, `to` visual spacing) must not create confusing screen-reader output; if punctuation is used, keep it simple and textual.
+- Do not rely on color alone.
+- No new keyboard interaction is introduced (content is static text).
+- The element must be present in the HTMX fragment response because `#report-body` is swapped.
+
+Responsive requirement:
+- At 360 px width the line wraps without horizontal scrolling and without pushing layout past the viewport.
+- The form remains usable and the “View report” button keeps its existing placement/behavior.
+
+### 16.5 Implementation (MVC)
+
+#### Files to change
+
+| File | Change |
+| :-- | :-- |
+| `src/views/report_view.rs` | Add time-window markup in `render_summary(report: &Report)` (primary). Use existing `escape()` for any string values; dates come from `chrono::NaiveDate` formatting. No I/O. |
+| `static/styles.css` | Add minimal styles for `.report-window` (and optional child classes) in the existing Reports section of the single stylesheet. No inline styles, no new stylesheet. |
+| `src/views/report_view.rs` (tests) or controller/view test location used by project | Add/extend tests asserting the window is rendered with correct period + start/end dates. |
+
+Files not expected to change:
+- `src/controllers/report_controller.rs` (no new data needed; `Report` already contains `period` and `window`).
+- `src/services/report_service.rs` / `src/models/report.rs` (data already present).
+- `src/main.rs` routes.
+
+#### View change (exact intent)
+
+In `render_summary`, compute:
+
+```rust
+let window_text = format!(
+    "{} to {}",
+    report.window.start.format("%Y-%m-%d"),
+    report.window.end.format("%Y-%m-%d")
+);
+```
+
+Render a metadata line before the `<dl>`:
+
+```html
+<p class="report-window">
+  <span class="report-window-label">Time window</span>:
+  <span class="report-window-period">{period}</span>
+  <span aria-hidden="true"> · </span>
+  <time datetime="{start_iso}">{start_iso}</time>
+  <span> to </span>
+  <time datetime="{end_iso}">{end_iso}</time>
+</p>
+```
+
+(Exact spacing/punctuation may be simplified, but the semantic `<time>` elements and visible start/end dates are required.)
+
+#### CSS (single stylesheet)
+
+Add near existing report styles:
+
+```css
+.report-window { margin: 0 0 1rem; color: var(--color-muted); font-size: 0.95rem; }
+.report-window-label { font-weight: 600; color: var(--color-text); }
+.report-window-period { font-weight: 600; }
+```
+
+Use existing tokens only (`--color-muted`, `--color-text`, spacing variables). No new color tokens.
+
+### 16.6 Test Plan
+
+Automated (view/unit):
+- `render_summary`/`render_body` output contains `class="report-window"`.
+- Output contains the selected period label and both window dates.
+- Output contains `<time datetime="YYYY-MM-DD">` for start and end.
+- A week report for reference `2026-12-03` shows `2026-11-30` to `2026-12-06` (matches D-24/period resolver).
+- HTMX fragment path (`render_body`) includes the window (covered by using `render_summary`).
+
+Manual (macOS, then Pi happy path):
+- Open `/reports?period=week&date=2026-12-03`: Summary shows the week window.
+- Change period to month/quarter/year and submit: window updates to the selected period.
+- Confirm with keyboard-only navigation and 360 px viewport: no horizontal scroll, window readable.
+- Confirm HTMX period change (if enabled in UI) updates the Summary window without full-page reload.
+
+### 16.7 Acceptance Criteria
+
+- [ ] The report Summary section displays the selected time window for the current report.
+- [ ] The window shows period + start date + end date, with both dates as semantic `<time>` elements.
+- [ ] The window appears under the “Summary” heading and above the metrics grid (not beside the “View report” button).
+- [ ] The window is correct for week/month/quarter/year and updates when period/date changes.
+- [ ] The window is present in full-page and HTMX fragment responses.
+- [ ] Layout remains readable at 360 px with no horizontal scroll; no color-only meaning.
+- [ ] `cargo fmt`, `cargo clippy -- -D warnings`, and `cargo test` pass.
+
+### 16.8 Risks / Notes
+
+- **Low risk**: view-only change using data already present in `Report`.
+- **Consistency**: use the same ISO date format already used by the report form/download links (`YYYY-MM-DD`) to avoid locale ambiguity.
+- **Do not duplicate confusion**: keep the single authoritative window in Summary; avoid adding a competing format near the button.

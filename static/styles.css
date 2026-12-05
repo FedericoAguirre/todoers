@@ -253,3 +253,6 @@ body {
   .report-table tr { border-bottom: 1px solid var(--color-border); padding: 0.5rem 0; }
   .report-table td[data-label]::before { content: attr(data-label) ": "; font-weight: 700; color: var(--color-muted); }
 }
+.report-window { margin: 0 0 1rem; color: var(--color-muted); font-size: 0.95rem; }
+.report-window-label { font-weight: 600; color: var(--color-text); }
+.report-window-period { font-weight: 600; }

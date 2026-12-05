@@ -139,9 +139,19 @@ fn render_summary(report: &Report) -> String {
     } else {
         ""
     };
+    let start = report.window.start.format("%Y-%m-%d").to_string();
+    let end = report.window.end.format("%Y-%m-%d").to_string();
     format!(
         r##"<section class="report-summary" aria-labelledby="summary-heading">
   <h2 id="summary-heading">Summary</h2>
+  <p class="report-window">
+    <span class="report-window-label">Time window</span>:
+    <span class="report-window-period">{period}</span>
+    <span aria-hidden="true"> · </span>
+    <time datetime="{start}">{start}</time>
+    <span> to </span>
+    <time datetime="{end}">{end}</time>
+  </p>
   <dl class="report-summary-grid">
     <div class="report-metric report-metric-primary"><dt>Completion rate</dt><dd>{rate}</dd></div>
     <div class="report-metric"><dt>Planned</dt><dd>{planned}</dd></div>
@@ -154,6 +164,9 @@ fn render_summary(report: &Report) -> String {
     <div class="report-metric"><dt>Streak</dt><dd>{streak}<span class="hint"> An empty or imperfect day breaks it; an in-progress today does not.{today_note}</span></dd></div>
   </dl>
 </section>"##,
+        period = escape(report.period.label()),
+        start = escape(&start),
+        end = escape(&end),
         rate = escape(&rate),
         planned = report.totals.planned,
         completed = report.totals.completed,
@@ -332,9 +345,71 @@ fn bucket_label(period: Period, start: NaiveDate, _end: NaiveDate) -> String {
     }
     .trim()
     .to_string()
-        + if matches!(period, Period::Quarter) {
-            ""
-        } else {
-            ""
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::report::{Bucket, DayStats, Period, Report, Totals, Window};
+    use chrono::NaiveDate;
+
+    fn d(v: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(v, "%Y-%m-%d").unwrap()
+    }
+
+    fn sample_report() -> Report {
+        Report {
+            period: Period::Week,
+            reference: d("2026-12-03"),
+            today: d("2026-12-03"),
+            window: Window {
+                start: d("2026-11-30"),
+                end: d("2026-12-06"),
+                elapsed_end: Some(d("2026-12-03")),
+            },
+            totals: Totals {
+                planned: 2,
+                completed: 1,
+                pending: 1,
+                planned_ahead: 0,
+            },
+            rate: Some(50),
+            days: DayStats {
+                elapsed_days: 4,
+                active_days: 2,
+                perfect_days: 1,
+                without_records: 2,
+            },
+            streak: Some(1),
+            categories: vec![],
+            weekdays: vec![],
+            trend: vec![Bucket {
+                start: d("2026-11-30"),
+                end: d("2026-11-30"),
+                planned: 1,
+                completed: 1,
+                planned_ahead: 0,
+                rate: Some(100),
+                is_future: false,
+            }],
+            comparisons: vec![],
+            notices: vec![],
         }
+    }
+
+    #[test]
+    fn summary_shows_time_window_before_metrics() {
+        let body = render_body(&sample_report());
+        let window_pos = body
+            .find("class=\"report-window\"")
+            .expect("window present");
+        let metrics_pos = body
+            .find("class=\"report-summary-grid\"")
+            .expect("grid present");
+        assert!(window_pos < metrics_pos);
+        assert!(body.contains("Time window"));
+        assert!(body.contains("Week"));
+        assert!(body.contains("<time datetime=\"2026-11-30\">2026-11-30</time>"));
+        assert!(body.contains("<time datetime=\"2026-12-06\">2026-12-06</time>"));
+    }
 }

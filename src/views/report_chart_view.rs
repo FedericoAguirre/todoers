@@ -162,7 +162,7 @@ fn short_label(period: Period, start: chrono::NaiveDate) -> String {
 
 fn should_show_label(period: Period, index: usize, total: usize) -> bool {
     match period {
-        Period::Month => index == 0 || index == total - 1 || index % 5 == 0,
+        Period::Month => index == 0 || index == total - 1 || index.is_multiple_of(5),
         _ => true,
     }
 }

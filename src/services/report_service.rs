@@ -358,10 +358,7 @@ fn build_streak(
 
     let mut count = 0_u32;
     let mut cursor = end;
-    loop {
-        let Some((planned, completed)) = day_counts.get(&cursor).copied() else {
-            break;
-        };
+    while let Some((planned, completed)) = day_counts.get(&cursor).copied() {
         if planned == 0 || planned != completed {
             break;
         }
