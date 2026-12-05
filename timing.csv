@@ -30,3 +30,4 @@ B-19_documentation_reconciliation,15,Big Pickle (opencode/big-pickle),2026-12-05
 B-20_macos_uat,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:20,,,,0,
 B-21_pi_cross_compile_and_smoke,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:20,2026-12-05 09:49:20,,,,0,
 005_reporting_module_time_window_fix,15,Big Pickle (opencode/big-pickle),2026-12-05 10:13:50,2026-12-05 10:14:53,,2026-12-05 10:30:36,2026-12-05 10:31:19,1,
+006_import_todos spec writing,60,Big Pickle (opencode/big-pickle),2026-12-05 11:20:00,2026-12-05 12:33:00,,,,0,"PO review/refinement of 006 import-todos spec: clarified day-scoped overwrite, strict parsing/line errors, API+web contract, category/idempotency rules, limits, and DoD. Requirements only, no code."
