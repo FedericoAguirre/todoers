@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
+use super::error::RepositoryError;
 use super::traits::{CategoryRepository, TodoRepository};
 use crate::models::todo::Todo;
 
@@ -35,6 +36,16 @@ impl TodoRepository for MemoryTodoRepository {
             .collect();
         rows.sort_by_key(|todo| todo.priority);
         rows
+    }
+
+    async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+        let mut rows: Vec<Todo> = self.rows.lock().unwrap().values().cloned().collect();
+        rows.sort_by(|left, right| {
+            left.date
+                .cmp(&right.date)
+                .then_with(|| left.priority.cmp(&right.priority))
+        });
+        Ok(rows)
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
@@ -118,6 +129,42 @@ impl CategoryRepository for MemoryCategoryRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn list_all_is_empty_for_an_empty_store() {
+        let repository = MemoryTodoRepository::default();
+
+        assert_eq!(repository.list_all().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn list_all_returns_every_row_sorted_by_date_then_priority() {
+        let repository = MemoryTodoRepository::default();
+        for (date, priority, description, done) in [
+            ("2026-12-03", 3, "Third", false),
+            ("2026-12-01", 2, "Second", true),
+            ("2026-12-03", 1, "First", false),
+        ] {
+            let todo = Todo::new(date, description, priority, done, "Work").unwrap();
+            repository.save(&todo).await.unwrap();
+        }
+
+        let rows = repository.list_all().await.unwrap();
+        let ordered: Vec<(String, u32)> = rows
+            .iter()
+            .map(|todo| (todo.date.clone(), todo.priority))
+            .collect();
+
+        assert_eq!(
+            ordered,
+            vec![
+                ("2026-12-01".to_string(), 2),
+                ("2026-12-03".to_string(), 1),
+                ("2026-12-03".to_string(), 3),
+            ]
+        );
+        assert_eq!(rows.len(), 3, "nothing is filtered out");
+    }
 
     #[tokio::test]
     async fn categories_can_be_added_listed_and_removed() {

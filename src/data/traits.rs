@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use super::error::RepositoryError;
 use crate::models::todo::Todo;
 
 /// Persistence boundary for TODO records. The only interface controllers use.
@@ -7,6 +8,15 @@ use crate::models::todo::Todo;
 pub trait TodoRepository: Send + Sync {
     async fn get(&self, date: &str, priority: u32) -> Option<Todo>;
     async fn list_for_date(&self, date: &str) -> Vec<Todo>;
+
+    /// Read the whole TODO history in one pass, with no filtering.
+    ///
+    /// In Redis this is a single `SCAN` pass (spec §7.3) followed by pipelined
+    /// `HGETALL` batches; malformed keys are skipped, duplicates are fetched
+    /// once, and the service filters windows in memory. A backend failure is
+    /// surfaced as `Err(RepositoryError)`, never swallowed into an empty vector.
+    async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError>;
+
     async fn save(&self, todo: &Todo) -> Result<(), String>;
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String>;
     async fn allocate_added_priority(&self, date: &str) -> u32;

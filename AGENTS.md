@@ -44,6 +44,7 @@ Source of truth for AI agents and developers working on the Todoers app.
   - **Reports are read-only and scan-based:** one `SCAN` pass (`COUNT 500`, pattern `todo:*:priority:*`) followed by pipelined `HGETALL` batches; never `KEYS`, never one round trip per key, no index and no cache. The service filters periods in memory. Reports never write to Redis.  
   - **No completion timestamp:** a TODO stores its planned `date` and `is_done` only, so reports measure planned-date adherence. Completion-time analytics need their own feature and migration.  
 - **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (192.168.100.254:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
+- **Decided (2026-12-03):** a stored TODO whose description is blank is **not a recorded TODO** for reports: it never counts as planned, completed or pending and never breaks a streak. Clearing a row leaves its hash behind, so the reporting service filters on `has_description()` (the same rule the Todos gadget uses).
 - **Decided (2026-11-29):** deleting a category is **blocked while any TODO uses that category**. The Categories page shows a message explaining why it cannot be deleted. No cascade, no silent clearing — the user must reassign or remove those TODOs first.
 
 ## 4\. Design guide

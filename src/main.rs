@@ -69,6 +69,11 @@ async fn main() {
             "/categories/{name}",
             delete(controllers::category_controller::remove),
         )
+        .route("/reports", get(controllers::report_controller::show))
+        .route(
+            "/reports/trend.svg",
+            get(controllers::report_controller::trend_svg),
+        )
         .route("/static/{*path}", get(views::layout::asset))
         .with_state(state);
 
