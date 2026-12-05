@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+
 use async_trait::async_trait;
 use redis::aio::MultiplexedConnection;
 
+use super::error::RepositoryError;
 use super::traits::TodoRepository;
 use crate::models::todo::Todo;
 
@@ -127,5 +130,121 @@ impl TodoRepository for RedisTodoRepository {
             .await
             .iter()
             .any(|todo| todo.has_description())
+    }
+
+    async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+        const SCAN_COUNT: usize = 500;
+        const FETCH_BATCH: usize = 256;
+
+        let pattern = "todo:*:priority:*";
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut cursor = 0_u64;
+
+        loop {
+            let mut connection = self.connection.clone();
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(pattern)
+                .arg("COUNT")
+                .arg(SCAN_COUNT)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| RepositoryError::Backend(error.to_string()))?;
+            for key in found {
+                if is_valid_todo_key(&key) && seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+
+        let mut rows = Vec::new();
+        for chunk in keys.chunks(FETCH_BATCH) {
+            let mut pipe = redis::pipe();
+            for key in chunk {
+                pipe.cmd("HGETALL").arg(key);
+            }
+            let mut connection = self.connection.clone();
+            let batch: Vec<Vec<(String, String)>> = pipe
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| RepositoryError::Backend(error.to_string()))?;
+
+            for (key, fields) in chunk.iter().zip(batch) {
+                if fields.is_empty() {
+                    continue;
+                }
+                let Some((date, priority)) = parse_key(key) else {
+                    continue;
+                };
+                if let Some(todo) = Todo::from_fields(&date, priority, &fields) {
+                    rows.push(todo);
+                }
+            }
+        }
+
+        rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
+        Ok(rows)
+    }
+}
+
+fn is_valid_todo_key(key: &str) -> bool {
+    parse_key(key).is_some()
+}
+
+fn parse_key(key: &str) -> Option<(String, u32)> {
+    let mut parts = key.split(':');
+    let prefix = parts.next()?;
+    let date_compact = parts.next()?;
+    let priority_label = parts.next()?;
+    let priority_raw = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if prefix != "todo" || priority_label != "priority" {
+        return None;
+    }
+    if date_compact.len() != 8 || !date_compact.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let priority: u32 = priority_raw.parse().ok()?;
+    if priority == 0 {
+        return None;
+    }
+    let year = &date_compact[0..4];
+    let month = &date_compact[4..6];
+    let day = &date_compact[6..8];
+    let date = format!("{year}-{month}-{day}");
+    if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
+        return None;
+    }
+    Some((date, priority))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_key;
+
+    #[test]
+    fn parses_a_valid_todo_key() {
+        assert_eq!(
+            parse_key("todo:20261126:priority:3"),
+            Some(("2026-11-26".to_string(), 3))
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_keys() {
+        assert_eq!(parse_key("todo:20261126:next"), None);
+        assert_eq!(parse_key("todo:20261126:priority:0"), None);
+        assert_eq!(parse_key("todo:2026-11-26:priority:1"), None);
+        assert_eq!(parse_key("todo:20261340:priority:1"), None);
+        assert_eq!(parse_key("category:list"), None);
+        assert_eq!(parse_key("todo:20261126:priority:1:extra"), None);
     }
 }

@@ -49,6 +49,11 @@ async fn main() {
             post(controllers::day_controller::add_row),
         )
         .route("/todos/clone", post(controllers::day_controller::clone_day))
+        .route("/reports", get(controllers::report_controller::show))
+        .route(
+            "/reports/trend.svg",
+            get(controllers::report_controller::trend_svg),
+        )
         .route(
             "/todos/{date}/{priority}/description",
             patch(controllers::todo_controller::description),

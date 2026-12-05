@@ -7,4 +7,26 @@ Feature,MinutesEstimation,AIModel,Start,End,SpecMisses,FixesStart,FixesEnd,Fixes
 005_reporting_module_spec_followup,16,DeepSeek V4.1 Flash Free,2026-12-03 14:00:00,2026-12-03 14:17:19,,,,0,"Follow-up App User interview: periods reduced to week/month/quarter/year; dual comparison (previous equivalent and same period last year); streak on empty days; trend bars; no CSV, overdue panel, day mode, or custom range. Full scope, estimate 500 minutes."
 005_reporting_module_spec_po_refinement,20,DeepSeek V4.1 Flash Free,2026-12-03 14:23:31,2026-12-03 14:29:22,,,,0,"Product Owner review resolved week boundary, today's rate/streak treatment, comparison cap and disclosure, streak scope, Uncategorized collision, and the performance definition. Specification only, no code."
 005_reporting_module_spec_architect_refinement,25,DeepSeek V4.1 Flash Free,2026-12-03 14:36:30,2026-12-03 14:54:26,,,,0,"Sr Software Architect refinement: chose SCAN + pipelined HGETALL with no index/cache, fallible read mapped to 503, server-rendered SVG trend with downloadable image, TodoRepository extension, single HTMX handler, exact whole-history streak, and amended the export non-goal. Updated Section 7 plus AGENTS.md and README.md; no production code."
-005_reporting_module_backlog,60,DeepSeek V4.1 Flash Free,2026-12-03 19:37:02,2026-12-03 19:49:54,0,,,0,"Backlog created: 21 tasks, 575 min total, largest 55 min (all below the 480 min split threshold). Aligned to Section 7: Window.elapsed_end, report_period::resolve(period, reference, today) returning both baselines, report_chart_view::render(&Report, Mode), streak inside the summary card, InvalidDate notice, and Report.rate = None only for future-only / Some(0) for an empty elapsed period. Seven implementation lanes plus two reviewers, critical path 230 min. No production code written."
+005_reporting_module_backlog,60,DeepSeek V4.1 Flash Free,2026-12-03 19:37:02,2026-12-03 19:49:54,0,2026-12-05 10:15:21,2026-12-05 10:31:19,2,"Backlog created: 21 tasks, 575 min total, largest 55 min (all below the 480 min split threshold). Aligned to Section 7: Window.elapsed_end, report_period::resolve(period, reference, today) returning both baselines, report_chart_view::render(&Report, Mode), streak inside the summary card, InvalidDate notice, and Report.rate = None only for future-only / Some(0) for an empty elapsed period. Seven implementation lanes plus two reviewers, critical path 230 min. No production code written."
+B-01_repository_error_and_list_all_contract,30,Big Pickle (opencode/big-pickle),2026-12-05 09:36:29,2026-12-05 09:38:18,,,,0,
+B-02_redis_list_all_scan_pipeline,50,Big Pickle (opencode/big-pickle),2026-12-05 09:38:38,2026-12-05 09:38:38,,,,0,
+B-03_report_domain_model,20,Big Pickle (opencode/big-pickle),2026-12-05 09:39:17,2026-12-05 09:39:57,,,,0,
+B-04_period_resolver_and_baselines,40,Big Pickle (opencode/big-pickle),2026-12-05 09:40:04,2026-12-05 09:41:41,,,,0,
+B-05_service_core_totals_and_notices,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
+B-06_categories_and_weekdays,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
+B-07_trend_buckets,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
+B-08_comparisons,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:42,,,,0,
+B-09_streak,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:42,2026-12-05 09:41:42,,,,0,
+B-10_service_test_suite,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:42,2026-12-05 09:41:42,,,,0,
+B-11_reports_handler,35,Big Pickle (opencode/big-pickle),2026-12-05 09:41:47,2026-12-05 09:46:19,,,,0,
+B-18_nav_and_stylesheet,30,Big Pickle (opencode/big-pickle),2026-12-05 09:42:10,2026-12-05 09:46:19,,,,0,
+B-12_trend_svg_endpoint,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:18,2026-12-05 09:49:18,,,,0,
+B-13_report_page_shell,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:18,2026-12-05 09:49:18,,,,0,
+B-14_data_blocks,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
+B-15_trend_svg_renderer,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
+B-16_svg_test_matrix,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
+B-17_trend_section_and_download,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
+B-19_documentation_reconciliation,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
+B-20_macos_uat,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:20,,,,0,
+B-21_pi_cross_compile_and_smoke,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:20,2026-12-05 09:49:20,,,,0,
+005_reporting_module_time_window_fix,15,Big Pickle (opencode/big-pickle),2026-12-05 10:13:50,2026-12-05 10:14:53,,2026-12-05 10:30:36,2026-12-05 10:31:19,1,

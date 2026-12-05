@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
+use super::error::RepositoryError;
 use super::traits::{CategoryRepository, TodoRepository};
 use crate::models::todo::Todo;
 
@@ -65,6 +66,12 @@ impl TodoRepository for MemoryTodoRepository {
             .unwrap()
             .values()
             .any(|todo| todo.date == date && todo.has_description())
+    }
+
+    async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+        let mut rows: Vec<Todo> = self.rows.lock().unwrap().values().cloned().collect();
+        rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
+        Ok(rows)
     }
 }
 
@@ -132,6 +139,37 @@ mod tests {
         assert_eq!(
             repository.remove("errands").await,
             Err("category not found".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn list_all_returns_every_todo_sorted() {
+        let repository = MemoryTodoRepository::default();
+        repository
+            .save(&Todo::new("2026-12-01", "Second day", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        repository
+            .save(&Todo::new("2026-11-30", "Later priority", 2, true, "").unwrap())
+            .await
+            .unwrap();
+        repository
+            .save(&Todo::new("2026-11-30", "First priority", 1, false, "Home").unwrap())
+            .await
+            .unwrap();
+
+        let todos = repository.list_all().await.unwrap();
+        let keys: Vec<(String, u32)> = todos
+            .into_iter()
+            .map(|todo| (todo.date, todo.priority))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("2026-11-30".to_string(), 1),
+                ("2026-11-30".to_string(), 2),
+                ("2026-12-01".to_string(), 1),
+            ]
         );
     }
 }

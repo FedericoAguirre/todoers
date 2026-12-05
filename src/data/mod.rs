@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+pub mod error;
 pub mod memory_repository;
 pub mod redis_category_repository;
 pub mod redis_client;

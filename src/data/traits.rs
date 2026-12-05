@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use super::error::RepositoryError;
 use crate::models::todo::Todo;
 
 /// Persistence boundary for TODO records. The only interface controllers use.
@@ -11,6 +12,13 @@ pub trait TodoRepository: Send + Sync {
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String>;
     async fn allocate_added_priority(&self, date: &str) -> u32;
     async fn has_recorded(&self, date: &str) -> bool;
+
+    /// Read every recorded TODO in the store.
+    ///
+    /// Implementations must not panic. Backend/read failures are returned as
+    /// `RepositoryError` (never as an empty list). The returned list is not
+    /// filtered by date; callers own windowing and ordering.
+    async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError>;
 }
 
 /// Persistence boundary for the shared, unique category catalog.
