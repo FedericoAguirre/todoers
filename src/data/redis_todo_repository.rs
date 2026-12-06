@@ -7,6 +7,10 @@ use super::error::RepositoryError;
 use super::traits::TodoRepository;
 use crate::models::todo::Todo;
 
+const DAY_SCAN_COUNT: usize = 100;
+const ALL_SCAN_COUNT: usize = 500;
+const FETCH_BATCH: usize = 256;
+
 /// Redis-backed TODO repository. The only place TODO hashes are read or written.
 #[derive(Clone)]
 pub struct RedisTodoRepository {
@@ -26,6 +30,40 @@ impl RedisTodoRepository {
             .await
             .unwrap_or_default()
     }
+
+    /// Fetch many hashes with one pipelined `HGETALL` round trip per batch.
+    ///
+    /// Shared by `list_for_date` and `list_all` so every multi-hash read keeps
+    /// the same idiom; callers decide how to handle a failed batch.
+    async fn fetch_hashes(
+        &self,
+        keys: &[String],
+    ) -> Result<Vec<Vec<(String, String)>>, redis::RedisError> {
+        let mut hashes = Vec::with_capacity(keys.len());
+        let mut connection = self.connection.clone();
+        for chunk in keys.chunks(FETCH_BATCH) {
+            let batch: Vec<Vec<(String, String)>> =
+                hgetall_pipeline(chunk).query_async(&mut connection).await?;
+            hashes.extend(batch);
+        }
+        Ok(hashes)
+    }
+
+    /// Tolerant variant for day reads: a failed batch is treated as empty hashes.
+    async fn fetch_hashes_tolerant(&self, keys: &[String]) -> Vec<Vec<(String, String)>> {
+        let mut hashes = Vec::with_capacity(keys.len());
+        let mut connection = self.connection.clone();
+        for chunk in keys.chunks(FETCH_BATCH) {
+            match hgetall_pipeline(chunk)
+                .query_async::<Vec<Vec<(String, String)>>>(&mut connection)
+                .await
+            {
+                Ok(batch) => hashes.extend(batch),
+                Err(_) => hashes.extend(chunk.iter().map(|_| Vec::new())),
+            }
+        }
+        hashes
+    }
 }
 
 #[async_trait]
@@ -37,6 +75,7 @@ impl TodoRepository for RedisTodoRepository {
 
     async fn list_for_date(&self, date: &str) -> Vec<Todo> {
         let pattern = format!("todo:{}:priority:*", date.replace('-', ""));
+        let mut seen = HashSet::new();
         let mut keys = Vec::new();
         let mut cursor = 0_u64;
         loop {
@@ -46,26 +85,24 @@ impl TodoRepository for RedisTodoRepository {
                 .arg("MATCH")
                 .arg(&pattern)
                 .arg("COUNT")
-                .arg(100)
+                .arg(DAY_SCAN_COUNT)
                 .query_async(&mut connection)
                 .await
                 .unwrap_or((0, Vec::new()));
-            keys.extend(found);
+            for key in found {
+                if is_valid_todo_key(&key) && seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
             cursor = next;
             if cursor == 0 {
                 break;
             }
         }
 
-        let mut rows = Vec::new();
-        for key in keys {
-            let fields = self.fields_for(&key).await;
-            if let Some(todo) = Todo::from_fields(date, 0, &fields) {
-                rows.push(todo);
-            }
-        }
-        rows.sort_by_key(|todo| todo.priority);
-        rows
+        // Day reads stay tolerant: a failed hash read counts as an empty hash.
+        let hashes = self.fetch_hashes_tolerant(&keys).await;
+        todos_from_hashes(date, hashes)
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
@@ -177,9 +214,6 @@ impl TodoRepository for RedisTodoRepository {
     }
 
     async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
-        const SCAN_COUNT: usize = 500;
-        const FETCH_BATCH: usize = 256;
-
         let pattern = "todo:*:priority:*";
         let mut seen: HashSet<String> = HashSet::new();
         let mut keys: Vec<String> = Vec::new();
@@ -192,7 +226,7 @@ impl TodoRepository for RedisTodoRepository {
                 .arg("MATCH")
                 .arg(pattern)
                 .arg("COUNT")
-                .arg(SCAN_COUNT)
+                .arg(ALL_SCAN_COUNT)
                 .query_async(&mut connection)
                 .await
                 .map_err(|error| RepositoryError::Backend(error.to_string()))?;
@@ -207,34 +241,46 @@ impl TodoRepository for RedisTodoRepository {
             }
         }
 
-        let mut rows = Vec::new();
-        for chunk in keys.chunks(FETCH_BATCH) {
-            let mut pipe = redis::pipe();
-            for key in chunk {
-                pipe.cmd("HGETALL").arg(key);
-            }
-            let mut connection = self.connection.clone();
-            let batch: Vec<Vec<(String, String)>> = pipe
-                .query_async(&mut connection)
-                .await
-                .map_err(|error| RepositoryError::Backend(error.to_string()))?;
+        let hashes = self
+            .fetch_hashes(&keys)
+            .await
+            .map_err(|error| RepositoryError::Backend(error.to_string()))?;
 
-            for (key, fields) in chunk.iter().zip(batch) {
-                if fields.is_empty() {
-                    continue;
-                }
-                let Some((date, priority)) = parse_key(key) else {
-                    continue;
-                };
-                if let Some(todo) = Todo::from_fields(&date, priority, &fields) {
-                    rows.push(todo);
-                }
+        let mut rows = Vec::new();
+        for (key, fields) in keys.iter().zip(hashes) {
+            if fields.is_empty() {
+                continue;
+            }
+            let Some((date, priority)) = parse_key(key) else {
+                continue;
+            };
+            if let Some(todo) = Todo::from_fields(&date, priority, &fields) {
+                rows.push(todo);
             }
         }
 
         rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
         Ok(rows)
     }
+}
+
+fn hgetall_pipeline(keys: &[String]) -> redis::Pipeline {
+    let mut pipe = redis::pipe();
+    for key in keys {
+        pipe.cmd("HGETALL").arg(key);
+    }
+    pipe
+}
+
+fn todos_from_hashes(date: &str, hashes: Vec<Vec<(String, String)>>) -> Vec<Todo> {
+    let mut rows = Vec::with_capacity(hashes.len());
+    for fields in hashes {
+        if let Some(todo) = Todo::from_fields(date, 0, &fields) {
+            rows.push(todo);
+        }
+    }
+    rows.sort_by_key(|todo| todo.priority);
+    rows
 }
 
 fn is_valid_todo_key(key: &str) -> bool {
@@ -272,7 +318,22 @@ fn parse_key(key: &str) -> Option<(String, u32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_key;
+    use super::*;
+
+    fn hash_for(date: &str, priority: u32, description: &str, done: bool) -> Vec<(String, String)> {
+        Todo::new(date, description, priority, done, "Work")
+            .unwrap()
+            .to_fields()
+    }
+
+    fn sequential_transform(date: &str, hashes: &[Vec<(String, String)>]) -> Vec<Todo> {
+        let mut rows: Vec<Todo> = hashes
+            .iter()
+            .filter_map(|fields| Todo::from_fields(date, 0, fields))
+            .collect();
+        rows.sort_by_key(|todo| todo.priority);
+        rows
+    }
 
     #[test]
     fn parses_a_valid_todo_key() {
@@ -290,5 +351,166 @@ mod tests {
         assert_eq!(parse_key("todo:20261340:priority:1"), None);
         assert_eq!(parse_key("category:list"), None);
         assert_eq!(parse_key("todo:20261126:priority:1:extra"), None);
+    }
+
+    #[test]
+    fn todos_from_hashes_returns_every_todo_in_priority_order() {
+        let date = "2026-12-01";
+        let hashes = vec![
+            hash_for(date, 3, "Third", true),
+            hash_for(date, 1, "First", false),
+            hash_for(date, 5, "Fifth", false),
+            hash_for(date, 2, "Second", true),
+        ];
+
+        let todos = todos_from_hashes(date, hashes);
+
+        assert_eq!(
+            todos.iter().map(|todo| todo.priority).collect::<Vec<_>>(),
+            vec![1, 2, 3, 5]
+        );
+        assert_eq!(todos[0].todo, "First");
+        assert_eq!(todos[3].todo, "Fifth");
+        assert_eq!(todos.len(), 4);
+    }
+
+    #[test]
+    fn todos_from_hashes_returns_empty_for_a_day_without_todos() {
+        assert!(todos_from_hashes("2026-12-01", Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn pipelined_transform_matches_sequential_transform() {
+        let date = "2026-12-01";
+        let hashes = vec![
+            hash_for(date, 7, "Seventh", false),
+            hash_for(date, 1, "First", true),
+            hash_for(date, 4, "Fourth", false),
+        ];
+
+        assert_eq!(
+            todos_from_hashes(date, hashes.clone()),
+            sequential_transform(date, &hashes)
+        );
+    }
+
+    /// Uses `REDIS_TEST_URL` (default `redis://127.0.0.1:6379`) on Database 15
+    /// so the development data in Database 1 is never touched.
+    async fn live_repository() -> RedisTodoRepository {
+        let url = std::env::var("REDIS_TEST_URL")
+            .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+        let client = redis::Client::open(url).expect("valid Redis test URL");
+        let mut connection = client
+            .get_multiplexed_async_connection()
+            .await
+            .expect("ignored live test requires a reachable Redis");
+        let _: () = redis::cmd("SELECT")
+            .arg(15)
+            .query_async(&mut connection)
+            .await
+            .expect("cannot select Redis test database");
+        RedisTodoRepository::new(connection)
+    }
+
+    /// The read algorithm used before pipelining, kept as the regression oracle.
+    async fn sequential_list(repository: &RedisTodoRepository, date: &str) -> Vec<Todo> {
+        let pattern = format!("todo:{}:priority:*", date.replace('-', ""));
+        let mut connection = repository.connection.clone();
+        let mut keys = Vec::new();
+        let mut cursor = 0_u64;
+        loop {
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(100)
+                .query_async(&mut connection)
+                .await
+                .unwrap_or((0, Vec::new()));
+            keys.extend(found);
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+
+        let mut rows = Vec::new();
+        for key in keys {
+            let fields: Vec<(String, String)> = redis::cmd("HGETALL")
+                .arg(&key)
+                .query_async(&mut connection)
+                .await
+                .unwrap_or_default();
+            if let Some(todo) = Todo::from_fields(date, 0, &fields) {
+                rows.push(todo);
+            }
+        }
+        rows.sort_by_key(|todo| todo.priority);
+        rows
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_list_for_date_returns_every_todo_in_priority_order() {
+        let repository = live_repository().await;
+        let date = "2099-01-01";
+        repository.delete_for_date(date).await.unwrap();
+
+        for (priority, done) in [(3, true), (1, false), (5, false), (2, true)] {
+            let todo =
+                Todo::new(date, &format!("Task {priority}"), priority, done, "Work").unwrap();
+            repository.save(&todo).await.unwrap();
+        }
+
+        let todos = repository.list_for_date(date).await;
+        assert_eq!(
+            todos.iter().map(|todo| todo.priority).collect::<Vec<_>>(),
+            vec![1, 2, 3, 5]
+        );
+        assert_eq!(todos[0].todo, "Task 1");
+        assert!(!todos[0].is_done);
+        assert!(todos[1].is_done);
+
+        repository.delete_for_date(date).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_list_for_date_returns_empty_for_a_day_without_todos() {
+        let repository = live_repository().await;
+        let date = "2099-01-02";
+        repository.delete_for_date(date).await.unwrap();
+
+        assert!(repository.list_for_date(date).await.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_pipelined_read_matches_sequential_read() {
+        let repository = live_repository().await;
+        let date = "2099-01-03";
+        repository.delete_for_date(date).await.unwrap();
+
+        // More than FETCH_BATCH so the read crosses a pipeline boundary.
+        for priority in 1..=FETCH_BATCH as u32 + 4 {
+            let todo = Todo::new(
+                date,
+                &format!("Task {priority}"),
+                priority,
+                priority % 2 == 0,
+                "Work",
+            )
+            .unwrap();
+            repository.save(&todo).await.unwrap();
+        }
+
+        let pipelined = repository.list_for_date(date).await;
+        let sequential = sequential_list(&repository, date).await;
+
+        assert_eq!(pipelined.len(), FETCH_BATCH + 4);
+        assert_eq!(pipelined, sequential);
+
+        repository.delete_for_date(date).await.unwrap();
     }
 }
