@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Deploy Todoers to the Raspberry Pi: cross-compile the armv6l binary, copy it
-# to the Pi's $HOME over scp, then install/update the `todoers` systemd service
-# through scripts/pi/install-service.sh and restart it.
+# Deploy Todoers to the Raspberry Pi: cross-compile the armv6l binary (or
+# download the CI-built artifact with --from-ci), copy it to the Pi's $HOME
+# over scp, then install/update the `todoers` systemd service through
+# scripts/pi/install-service.sh and restart it.
 #
 # Connection details and Redis parameters come from a .env file at the repo
 # root (template: .env.example). See README.md -> "Raspberry Pi / Service
@@ -10,30 +11,56 @@
 #
 # Usage:
 #   ./scripts/deploy.sh                 # build + transfer + service update
+#   ./scripts/deploy.sh --from-ci       # download the CI artifact instead of building
 #   ./scripts/deploy.sh --skip-build    # reuse target/<target>/release/todoers
 #   ./scripts/deploy.sh --dry-run       # print what would run, touch nothing
 #   ./scripts/deploy.sh --env-file PATH # use an alternative .env file
 #
 # Requirements: bash, ssh/scp, curl; a way to cross-compile for
 # arm-unknown-linux-gnueabihf (cross + Docker, cargo-zigbuild + zig, or a
-# configured arm linker). sshpass is optional: only needed for non-interactive
-# password auth; SSH keys are recommended instead.
+# configured arm linker). --from-ci needs the GitHub CLI (gh), authenticated.
+# sshpass is optional: only needed for non-interactive password auth; SSH keys
+# are recommended instead.
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Run everything from the repo root: cargo/cross and gh resolve the project
+# and the GitHub repository from the working directory.
+cd "$REPO_ROOT"
 TARGET="arm-unknown-linux-gnueabihf"
 BINARY="$REPO_ROOT/target/$TARGET/release/todoers"
 HELPER="$REPO_ROOT/scripts/pi/install-service.sh"
 SERVICE_NAME="todoers"
 APP_PORT="3000" # the app binds 0.0.0.0:3000 (fixed in src/main.rs)
+CI_WORKFLOW="release.yml"
+CI_ARTIFACT="todoers-armv6l"
 
 ENV_FILE="$REPO_ROOT/.env"
 SKIP_BUILD=0
 DRY_RUN=0
+FROM_CI=0
+RUN_ID=""
 
 usage() {
-  sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'USAGE'
+Deploy Todoers to the Raspberry Pi: cross-compile the armv6l binary (or
+download the CI-built artifact), copy it to the Pi's $HOME over scp, then
+install/update the `todoers` systemd service and restart it.
+
+Usage:
+  ./scripts/deploy.sh                    build + transfer + service update
+  ./scripts/deploy.sh --from-ci          download todoers-armv6l from the latest
+                                         successful release.yml run, then deploy
+  ./scripts/deploy.sh --from-ci --run-id ID
+                                         deploy the artifact of a specific run
+  ./scripts/deploy.sh --skip-build       reuse target/<target>/release/todoers
+  ./scripts/deploy.sh --dry-run          print what would run, touch nothing
+  ./scripts/deploy.sh --env-file PATH    use an alternative .env file
+
+Configuration comes from .env (template: .env.example). See README.md ->
+"Raspberry Pi / Service Deployment".
+USAGE
 }
 
 while [[ $# -gt 0 ]]; do
@@ -44,11 +71,22 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --skip-build) SKIP_BUILD=1; shift ;;
+    --from-ci) FROM_CI=1; shift ;;
+    --run-id)
+      [[ $# -ge 2 ]] || { echo "error: --run-id needs a run ID" >&2; exit 2; }
+      RUN_ID="$2"
+      shift 2
+      ;;
     --dry-run) DRY_RUN=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+if [[ -n "$RUN_ID" && "$FROM_CI" -eq 0 ]]; then
+  echo "error: --run-id only makes sense together with --from-ci" >&2
+  exit 2
+fi
 
 log() { printf '==> %s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -106,10 +144,37 @@ else
   log "no password set: using SSH keys or interactive prompts"
 fi
 
-# --- 1. Build ----------------------------------------------------------------
+# --- 1. Get the binary: download the CI artifact or build locally ------------
+
+if [[ "$FROM_CI" -eq 1 ]]; then
+  command -v gh >/dev/null 2>&1 || die "--from-ci needs the GitHub CLI: brew install gh (or apt install gh), then gh auth login"
+  if [[ -z "$RUN_ID" ]]; then
+    if [[ "$DRY_RUN" -eq 1 ]]; then
+      RUN_ID="<latest-successful-run-id>"
+    else
+      RUN_ID="$(gh run list --workflow "$CI_WORKFLOW" --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+      [[ -n "$RUN_ID" ]] || die "no successful $CI_WORKFLOW run found — push a v* tag or dispatch the workflow first, or pass --run-id"
+    fi
+  fi
+  log "downloading $CI_ARTIFACT from $CI_WORKFLOW run $RUN_ID"
+  run mkdir -p "$(dirname "$BINARY")"
+  run gh run download "$RUN_ID" --name "$CI_ARTIFACT" --dir "$(dirname "$BINARY")"
+  SKIP_BUILD=1
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    [[ -f "$BINARY" ]] || die "the $CI_ARTIFACT artifact did not contain the expected binary: $BINARY"
+    chmod +x "$BINARY"
+    if command -v file >/dev/null 2>&1; then
+      grep -q "ARM" <<< "$(file "$BINARY")" || die "downloaded binary is not 32-bit ARM: $(file "$BINARY")"
+    fi
+  fi
+fi
 
 if [[ "$SKIP_BUILD" -eq 1 ]]; then
-  log "skipping build (--skip-build)"
+  if [[ "$FROM_CI" -eq 1 ]]; then
+    log "skipping local build (using the CI artifact)"
+  else
+    log "skipping build (--skip-build)"
+  fi
 else
   if command -v cross >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     log "building with cross (Docker, same toolchain as CI)"

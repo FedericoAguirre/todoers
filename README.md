@@ -291,6 +291,7 @@ The Pi runs Todoers as a **systemd service** (`todoers`) backed by its own syste
   rustup target add arm-unknown-linux-gnueabihf
   ```
 - **Authentication**: SSH keys are recommended (`ssh-copy-id pi@<host>`). For password auth, install `sshpass` (`brew install sshpass` on macOS, `sudo apt install sshpass` on Linux) and set `RASPBERRY_PASSWORD` in `.env`; without `sshpass` the script falls back to interactive password prompts.
+- **GitHub CLI (optional)**: `brew install gh` (or `apt install gh`) and `gh auth login` — only needed for `--from-ci`, which downloads the CI-built artifact instead of compiling locally.
 
 ### Configuration (`.env`)
 
@@ -329,12 +330,20 @@ The same command — the helper is idempotent, and Redis data is untouched by up
 
 ```bash
 ./scripts/deploy.sh               # rebuild + redeploy + restart
-./scripts/deploy.sh --skip-build  # reuse the existing binary (e.g. a CI artifact)
+./scripts/deploy.sh --from-ci     # download the CI artifact and deploy it (no local build)
+./scripts/deploy.sh --skip-build  # reuse the existing binary
 ./scripts/deploy.sh --dry-run     # print the plan without touching anything
 ./scripts/deploy.sh --env-file PATH  # use an alternative .env file
 ```
 
-To deploy a CI build instead of compiling locally: download the `todoers-armv6l` artifact from the release workflow (`.github/workflows/release.yml`, which builds armv6l and x86_64 on every `v*` tag), place it at `target/arm-unknown-linux-gnueabihf/release/todoers`, and run `./scripts/deploy.sh --skip-build`.
+To deploy the CI-built binary instead of compiling locally, use `--from-ci`: it downloads the `todoers-armv6l` artifact from the latest successful run of the release workflow (`.github/workflows/release.yml`, which builds armv6l and x86_64 on every `v*` tag or manual dispatch), verifies it is a 32-bit ARM executable, and deploys it without a local build. Requires the GitHub CLI (`gh`), authenticated. Pin a specific run with `--run-id`:
+
+```bash
+./scripts/deploy.sh --from-ci                      # latest successful release run
+./scripts/deploy.sh --from-ci --run-id 1234567890  # a specific workflow run
+```
+
+Manual fallback: download the `todoers-armv6l` artifact from the run's page, place it at `target/arm-unknown-linux-gnueabihf/release/todoers`, and run `./scripts/deploy.sh --skip-build`.
 
 ### Service management (on the Pi)
 
