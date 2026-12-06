@@ -8,12 +8,17 @@ use chrono::{Local, NaiveDate};
 use super::{error_json, json_response, last_day_href};
 use crate::data::AppState;
 use crate::services::export_service;
-use crate::views::import_view;
+use crate::views::export_view;
+
+/// `/export` serves the standalone Export page with the date-range form.
+pub async fn page(State(_state): State<AppState>, headers: HeaderMap) -> Response {
+    export_view::render(&last_day_href(&headers), None).into_response()
+}
 
 /// Web download: `GET /todos/export.csv?start=YYYY-MM-DD&end=YYYY-MM-DD`.
 ///
 /// Serves the CSV as an attachment. Validation problems and an empty range
-/// re-render the Import page with a notice instead of downloading a file.
+/// re-render the Export page with a notice instead of downloading a file.
 pub async fn download(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
@@ -119,16 +124,15 @@ fn page_with_notice(
     is_error: bool,
     status: StatusCode,
 ) -> Response {
-    let page = import_view::render_with_notice(
-        "",
+    let page = export_view::render(
         &last_day_href(headers),
-        Some(import_view::PageNotice { message, is_error }),
+        Some(export_view::PageNotice { message, is_error }),
     );
     (status, page).into_response()
 }
 
 fn unavailable(headers: &HeaderMap) -> Response {
-    let mut response = import_view::render_unavailable(&last_day_href(headers)).into_response();
+    let mut response = export_view::render_unavailable(&last_day_href(headers)).into_response();
     *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     response
         .headers_mut()
@@ -287,7 +291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_empty_range_shows_the_import_page_with_a_notice() {
+    async fn web_empty_range_shows_the_export_page_with_a_notice() {
         let response = download(
             State(state(MemoryTodoRepository::default())),
             query("start=2026-12-01&end=2026-12-05"),
@@ -305,6 +309,24 @@ mod tests {
         let body = body_text(response).await;
         assert!(body.contains("No TODOs were recorded between 2026-12-01 and 2026-12-05"));
         assert!(body.contains("id=\"export-form\""));
+        assert!(body.contains("href=\"/export\" class=\"nav-link is-active\""));
+    }
+
+    #[tokio::test]
+    async fn export_page_serves_the_form_and_active_nav() {
+        let response = page(
+            State(state(MemoryTodoRepository::default())),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("id=\"export-form\""));
+        assert!(body.contains("method=\"get\" action=\"/todos/export.csv\""));
+        assert!(
+            body.contains("href=\"/export\" class=\"nav-link is-active\" aria-current=\"page\"")
+        );
+        assert!(!body.contains("id=\"import-form\""));
     }
 
     #[tokio::test]

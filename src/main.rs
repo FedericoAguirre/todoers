@@ -49,6 +49,7 @@ fn app_router(state: AppState) -> Router {
             "/todos/export.csv",
             get(controllers::export_controller::download),
         )
+        .route("/export", get(controllers::export_controller::page))
         .route(
             "/api/todos/export",
             get(controllers::export_controller::api),
@@ -159,22 +160,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn import_page_serves_the_menu_and_the_export_form() {
+    async fn export_page_serves_the_menu_and_the_export_form() {
         let address = spawn_app().await;
-        let (status, _headers, body) = get(&address, "/import").await;
+        let (status, _headers, body) = get(&address, "/export").await;
         assert_eq!(status, 200);
-        // Menu: Import is the active entry.
+        // Menu: Export is the active entry and appears in the nav.
         assert!(
-            body.contains("href=\"/import\" class=\"nav-link is-active\" aria-current=\"page\"")
+            body.contains("href=\"/export\" class=\"nav-link is-active\" aria-current=\"page\"")
         );
+        assert!(body.contains(">Export</a>"));
         // Webpage + form: a GET form posting to the CSV route with both dates.
         assert!(body.contains("id=\"export-form\""));
         assert!(body.contains("method=\"get\" action=\"/todos/export.csv\""));
         assert!(body.contains("id=\"export-start\" name=\"start\" type=\"date\""));
         assert!(body.contains("id=\"export-end\" name=\"end\" type=\"date\""));
         assert!(body.contains("Download CSV"));
-        // The import form is untouched.
+        // The import form is not on this page.
+        assert!(!body.contains("id=\"import-form\""));
+    }
+
+    #[tokio::test]
+    async fn import_page_keeps_only_the_import_form() {
+        let address = spawn_app().await;
+        let (status, _headers, body) = get(&address, "/import").await;
+        assert_eq!(status, 200);
         assert!(body.contains("id=\"import-form\""));
+        assert!(!body.contains("id=\"export-form\""));
+        assert!(body.contains("href=\"/import\" class=\"nav-link is-active\""));
+        assert!(body.contains("href=\"/export\""));
     }
 
     #[tokio::test]

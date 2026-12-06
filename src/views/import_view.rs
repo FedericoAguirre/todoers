@@ -10,25 +10,9 @@ pub fn empty_history() -> String {
         .to_string()
 }
 
-/// Visible feedback rendered above the forms (validation or empty range).
-pub struct PageNotice<'a> {
-    pub message: &'a str,
-    pub is_error: bool,
-}
-
-/// Render the complete Import page with no notice. `history` holds any run
-/// already rendered (used by the no-JavaScript full-page response).
+/// Render the complete Import page. `history` holds any run already rendered
+/// (used by the no-JavaScript full-page response).
 pub fn render(history: &str, todos_href: &str) -> Html<String> {
-    render_with_notice(history, todos_href, None)
-}
-
-/// Render the complete Import page, optionally with a notice from the export
-/// route (validation error or an empty range).
-pub fn render_with_notice(
-    history: &str,
-    todos_href: &str,
-    notice: Option<PageNotice<'_>>,
-) -> Html<String> {
     let history = if history.is_empty() {
         empty_history()
     } else {
@@ -40,7 +24,6 @@ pub fn render_with_notice(
     <h1>Import TODOs</h1>
     <p class="selected-day">Upload 1 to 3 monthly Markdown files. Imported days replace the stored TODOs for those dates; other dates stay untouched.</p>
   </header>
-  {notice}
   <section class="import-section" aria-labelledby="import-form-heading">
     <h2 id="import-form-heading">Choose files</h2>
     <form id="import-form" class="import-form" method="post" action="/import"
@@ -70,58 +53,16 @@ pub fn render_with_notice(
         and a mismatch appears as a warning, not as a failure.</p>
     </details>
   </section>
-  <section class="import-section" aria-labelledby="export-form-heading">
-    <h2 id="export-form-heading">Export TODOs</h2>
-    <form id="export-form" class="export-form" method="get" action="/todos/export.csv">
-      <label for="export-start">Start date</label>
-      <input id="export-start" name="start" type="date" required
-        aria-describedby="export-help">
-      <label for="export-end">End date</label>
-      <input id="export-end" name="end" type="date" aria-describedby="export-help">
-      <button type="submit" class="button">Download CSV</button>
-      <p id="export-help" class="hint">Downloads every TODO between the two dates as a CSV
-        file. The end date defaults to today when left empty; both dates are inclusive.</p>
-    </form>
-  </section>
   <section class="import-history-section" aria-labelledby="import-history-heading">
     <h2 id="import-history-heading">Imported files</h2>
     <ol id="import-history" class="import-history" aria-live="polite">{history}</ol>
   </section>
   <div id="status" role="status" aria-live="polite" class="sr-only"></div>
 </main>"##,
-        notice = render_notice(notice),
         history = history,
     );
 
     super::layout::page("Import", body, Active::Import, todos_href)
-}
-
-fn render_notice(notice: Option<PageNotice<'_>>) -> String {
-    match notice {
-        Some(PageNotice {
-            message,
-            is_error: true,
-        }) => format!(
-            r#"<p class="notice is-error" role="alert">{}</p>"#,
-            escape(message)
-        ),
-        Some(PageNotice {
-            message,
-            is_error: false,
-        }) => format!(r#"<p class="notice" role="status">{}</p>"#, escape(message)),
-        None => String::new(),
-    }
-}
-
-/// Same retry page pattern as the reports 503: a full page with a working link.
-pub fn render_unavailable(todos_href: &str) -> Html<String> {
-    let body = r##"<main class="page">
-  <header class="page-header"><h1>Export TODOs</h1></header>
-  <p class="notice" role="status">The export could not be created because stored data is unavailable right now.</p>
-  <p><a class="button" href="/import">Try again</a></p>
-</main>"##
-        .to_string();
-    super::layout::page("Export unavailable", body, Active::Import, todos_href)
 }
 
 /// Render one import run as a list item for `#import-history`.
@@ -259,48 +200,10 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_export_form_as_a_get_to_the_csv_route() {
+    fn the_import_page_has_no_export_form() {
         let body = render("", "/").0;
-        assert!(body.contains("id=\"export-form\""));
-        assert!(body.contains("method=\"get\" action=\"/todos/export.csv\""));
-        assert!(body.contains("id=\"export-start\" name=\"start\" type=\"date\" required"));
-        assert!(body.contains("id=\"export-end\" name=\"end\" type=\"date\""));
-        assert!(body.contains("<label for=\"export-start\">Start date</label>"));
-        assert!(body.contains("<label for=\"export-end\">End date</label>"));
-    }
-
-    #[test]
-    fn renders_page_notices_as_status_or_alert() {
-        let page = render_with_notice(
-            "",
-            "/",
-            Some(PageNotice {
-                message: "Range is <bad>",
-                is_error: true,
-            }),
-        )
-        .0;
-        assert!(page.contains("class=\"notice is-error\" role=\"alert\""));
-        assert!(page.contains("Range is &lt;bad&gt;"));
-
-        let page = render_with_notice(
-            "",
-            "/",
-            Some(PageNotice {
-                message: "Nothing here",
-                is_error: false,
-            }),
-        )
-        .0;
-        assert!(page.contains("class=\"notice\" role=\"status\""));
-        assert!(page.contains("Nothing here"));
-    }
-
-    #[test]
-    fn renders_the_export_unavailable_retry_page() {
-        let page = render_unavailable("/?date=2026-12-05").0;
-        assert!(page.contains("stored data is unavailable"));
-        assert!(page.contains("href=\"/import\">Try again</a>"));
+        assert!(!body.contains("id=\"export-form\""));
+        assert!(body.contains("href=\"/export\""));
     }
 
     #[test]
