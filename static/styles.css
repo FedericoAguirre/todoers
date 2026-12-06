@@ -230,7 +230,13 @@ body {
 .report-form { display: flex; flex-wrap: wrap; gap: var(--space); align-items: end; margin: 0 0 1rem; }
 .report-form label { font-weight: 600; }
 .report-form select, .report-form .button { padding: 0.5rem 0.7rem; }
+.report-form input[type="date"] {
+  padding: 0.5rem 0.6rem; border: 1px solid var(--color-border);
+  border-radius: var(--radius); background: var(--color-surface);
+  color: var(--color-text); font: inherit;
+}
 .report-form .button { margin-top: 0; }
+.report-form .hint { flex-basis: 100%; margin: 0; }
 .report-notices { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
 .report-summary { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius); padding: 1rem; margin-bottom: 1rem; }
 .report-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem; margin: 0; }
@@ -249,7 +255,7 @@ body {
 .download-link { color: var(--color-accent); font-weight: 600; }
 @media (max-width: 640px) {
   .report-form { align-items: stretch; }
-  .report-form label, .report-form select, .report-form .button { width: 100%; }
+  .report-form label, .report-form select, .report-form input[type="date"], .report-form .button { width: 100%; }
   .report-table, .report-table thead, .report-table tbody, .report-table tr, .report-table th, .report-table td { display: block; width: 100%; }
   .report-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0); }
   .report-table tr { border-bottom: 1px solid var(--color-border); padding: 0.5rem 0; }

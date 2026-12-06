@@ -214,6 +214,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_query_defaults_to_current_week_and_today() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        let response = show(State(state_with(todos)), RawQuery(None), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        let today = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        assert!(body.contains("<option value=\"week\" selected>Week</option>"));
+        assert!(body.contains(&format!(
+            "<input type=\"date\" id=\"report-date\" name=\"date\" value=\"{today}\""
+        )));
+    }
+
+    #[tokio::test]
+    async fn past_date_resolves_older_week_in_htmx_fragment() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-18", "older", 1, true, "Work").unwrap())
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("hx-request", HeaderValue::from_static("true"));
+        let response = show(
+            State(state_with(todos)),
+            RawQuery(Some("period=week&date=2026-11-18".to_string())),
+            headers,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.starts_with("<main id=\"report-body\""));
+        assert!(!body.contains("main-nav"));
+        assert!(body.contains("<time datetime=\"2026-11-16\">2026-11-16</time>"));
+        assert!(body.contains("<time datetime=\"2026-11-22\">2026-11-22</time>"));
+        assert!(body.contains("name=\"date\" value=\"2026-11-18\""));
+        assert!(body.contains("<dd>100%</dd>"));
+    }
+
+    #[tokio::test]
+    async fn past_month_date_resolves_that_month() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        let response = show(
+            State(state_with(todos)),
+            RawQuery(Some("period=month&date=2026-11-15".to_string())),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("<option value=\"month\" selected>Month</option>"));
+        assert!(body.contains("<time datetime=\"2026-11-01\">2026-11-01</time>"));
+        assert!(body.contains("<time datetime=\"2026-11-30\">2026-11-30</time>"));
+        assert!(body.contains("name=\"date\" value=\"2026-11-15\""));
+    }
+
+    #[tokio::test]
+    async fn trend_svg_honors_the_selected_date() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        let response = trend_svg(
+            State(state_with(todos)),
+            RawQuery(Some("period=month&date=2026-11-15".to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("todoers-trend-month-2026-11-01_2026-11-30.svg")
+        );
+    }
+
+    #[tokio::test]
     async fn trend_svg_returns_attachment() {
         let todos = Arc::new(MemoryTodoRepository::default());
         let response = trend_svg(
