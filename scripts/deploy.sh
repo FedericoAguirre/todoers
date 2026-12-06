@@ -157,8 +157,18 @@ if [[ "$FROM_CI" -eq 1 ]]; then
     fi
   fi
   log "downloading $CI_ARTIFACT from $CI_WORKFLOW run $RUN_ID"
+  # gh run download refuses to overwrite existing files, so extract into a
+  # clean staging directory and move the binary into place afterwards. A
+  # failed download then leaves any previous binary untouched.
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    CI_TMP="<staging-dir>"
+  else
+    CI_TMP="$(mktemp -d)"
+    trap 'rm -rf "$CI_TMP"' EXIT
+  fi
+  run gh run download "$RUN_ID" --name "$CI_ARTIFACT" --dir "$CI_TMP"
   run mkdir -p "$(dirname "$BINARY")"
-  run gh run download "$RUN_ID" --name "$CI_ARTIFACT" --dir "$(dirname "$BINARY")"
+  run mv -f "$CI_TMP/todoers" "$BINARY"
   SKIP_BUILD=1
   if [[ "$DRY_RUN" -eq 0 ]]; then
     [[ -f "$BINARY" ]] || die "the $CI_ARTIFACT artifact did not contain the expected binary: $BINARY"
