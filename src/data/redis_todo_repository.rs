@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use async_trait::async_trait;
-use redis::aio::MultiplexedConnection;
+use redis::aio::ConnectionManager;
 
 use super::error::RepositoryError;
 use super::traits::TodoRepository;
@@ -14,11 +14,11 @@ const FETCH_BATCH: usize = 256;
 /// Redis-backed TODO repository. The only place TODO hashes are read or written.
 #[derive(Clone)]
 pub struct RedisTodoRepository {
-    connection: MultiplexedConnection,
+    connection: ConnectionManager,
 }
 
 impl RedisTodoRepository {
-    pub fn new(connection: MultiplexedConnection) -> Self {
+    pub fn new(connection: ConnectionManager) -> Self {
         Self { connection }
     }
 
@@ -397,18 +397,14 @@ mod tests {
     /// Uses `REDIS_TEST_URL` (default `redis://127.0.0.1:6379`) on Database 15
     /// so the development data in Database 1 is never touched.
     async fn live_repository() -> RedisTodoRepository {
-        let url = std::env::var("REDIS_TEST_URL")
-            .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-        let client = redis::Client::open(url).expect("valid Redis test URL");
-        let mut connection = client
-            .get_multiplexed_async_connection()
+        let config = crate::config::Config {
+            redis_url: std::env::var("REDIS_TEST_URL")
+                .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string()),
+            redis_db: 15,
+        };
+        let connection = crate::data::redis_client::connect(&config)
             .await
             .expect("ignored live test requires a reachable Redis");
-        let _: () = redis::cmd("SELECT")
-            .arg(15)
-            .query_async(&mut connection)
-            .await
-            .expect("cannot select Redis test database");
         RedisTodoRepository::new(connection)
     }
 

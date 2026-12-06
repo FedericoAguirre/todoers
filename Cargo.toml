@@ -6,6 +6,8 @@ edition = "2024"
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["full"] }
-redis = { version = "0.32", features = ["tokio-comp"] }
+# `connection-manager` is an existing redis feature (no new direct crate): it
+# provides `aio::ConnectionManager`, which reconnects automatically.
+redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 chrono = "0.4"
 async-trait = "0.1"
