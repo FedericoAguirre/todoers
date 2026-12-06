@@ -6,8 +6,8 @@ Source of truth for AI agents and developers working on the Todoers app.
 
 - **What it is:** a single-user TODO application. One day at a time: pick a day in the calendar, manage that day's TODOs (description, priority 1–6, category, `is_done`), and track progress.  
 - **Stack:** Rust \+ Axum, server-side rendered frontend, HTMX, Tailwind, Redis (unauthenticated). No client-side router, no SPA framework.  
-- **Dev machine:** macOS, MacBook Pro M3.  
-- **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local Redis 6.2.6 on the default port. Deploy by copying the binary over SSH. A GitHub workflow cross-compiles for Raspberry Pi and x86\_64.  
+- **Dev machine:** macOS, MacBook Pro M3. Development Redis runs in Docker (`docker compose up -d redis`): Redis 6.2 pinned, `127.0.0.1:6379` localhost-only, Database 1, data in the named volume `todoers_redis-data`.  
+- **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local system Redis 6.2.6 on the default port, Database 0. Deploy by copying the binary over SSH. A GitHub workflow cross-compiles for Raspberry Pi and x86\_64. Docker is development-only and never part of the deployed artifact.  
 
 ## 2\. Architecture — non-negotiable
 
@@ -47,7 +47,8 @@ Source of truth for AI agents and developers working on the Todoers app.
   - **Import:** accepts 1–3 UTF-8 `.md`/`.markdown` monthly files (`# TODOS YYYYMM`; `## YYYYMMDD - Weekday`; `- [ ] N. Description | Category`, with `[x]`/`[X]` for done). The day-heading date is authoritative and `weekday` is recomputed (Monday = 1); a Spanish weekday-name mismatch is a warning. Priorities are positive and unique per date, and are preserved even when non-contiguous. A malformed file is rejected with line-level errors and writes nothing; valid files in the same request still import. Import is **day-scoped**: each imported date replaces that date's TODOs (`delete_for_date` then write), dates absent from the upload are untouched, and re-importing the same file is idempotent. Non-empty categories are added to `category:list` case-insensitively. The page and `POST /api/import` share one parser and one service.  
   - **Reports are read-only and scan-based:** one `SCAN` pass (`COUNT 500`, pattern `todo:*:priority:*`) followed by pipelined `HGETALL` batches; never `KEYS`, never one round trip per key, no index and no cache. The service filters periods in memory. Reports never write to Redis.  
   - **No completion timestamp:** a TODO stores its planned `date` and `is_done` only, so reports measure planned-date adherence. Completion-time analytics need their own feature and migration.  
-- **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (192.168.100.254:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
+- **Decided (2026-11-29):** the Redis database index is configured **per environment via environment variable** (`REDIS_URL` / `REDIS_DB`) — Database 1 in development (local Docker Redis at 127.0.0.1:6379), Database 0 is production Redis. One configuration value, no hard-coded index per module.  
+- **Decided (2026-12-05):** development Redis runs **locally in Docker** (`docker-compose.yml` at the repository root, `redis:6.2-alpine` pinned to match the Pi's 6.2.6). Start with `docker compose up -d redis`, stop with `docker compose stop redis` (data kept), and reset with `docker compose down -v` — which deletes every local TODO and category. The port is bound to `127.0.0.1` only because Redis is unauthenticated. Switching between the Docker Redis and the Pi Redis uses only `REDIS_URL` / `REDIS_DB`; no repository, controller, or template code may depend on which one is running.  
 - **Decided (2026-11-29):** deleting a category is **blocked while any TODO uses that category**. The Categories page shows a message explaining why it cannot be deleted. No cascade, no silent clearing — the user must reassign or remove those TODOs first.
 
 ## 4\. Design guide
@@ -67,7 +68,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 
 ## 5\. Development workflow
 
-1. Run Redis locally (dev: 192.168.100.254:6379, DB 1 — see §3 open decision) and `cargo run`. Verify the Todos page renders with 6 default rows for today.  
+1. Start the development Redis with `docker compose up -d redis` (Database 1, 127.0.0.1:6379), export `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=1`, then `cargo run`. Verify the Todos page renders with 6 default rows for today.  
 2. Implement one user story at a time, in spec order: core single page → split pages \+ menu → clone → gadget → reports.  
 3. Keep a change small and shippable: route \+ service \+ repository \+ template  
    + test, then move on. Do not stack unrelated stories in one change.  
@@ -89,6 +90,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 - **Gadget:** shows total/completed/pending \+ percentage visual; updates immediately on toggle without full reload; empty day shows zeros, no error; read-only.  
 - **Reports:** menu entry active on `/reports`; week/month/quarter/year resolve to the documented calendar windows; today is counted in the rate and exempted from the streak while in progress; both baselines are disclosed with their actual windows; the trend has a text equivalent and a working SVG download; a store failure shows the 503 page, never zeros.
 - **Import:** menu entry active on `/import`; 1–3 files accepted, 4 refused; each file's status, month, day/TODO counts, categories added, warnings and errors are visible and the processed files stay listed in the current view; malformed file rejected with line numbers and writes nothing; valid files in the same request still import; imported dates replace stored TODOs while other dates stay untouched; weekday mismatches warn; categories appear immediately; the REST API returns the documented JSON for success, partial and request errors; keyboard-only use works at 360 px.
+- **Local Redis in Docker:** `docker compose up -d redis` starts a Redis 6.2 container reachable only on `127.0.0.1:6379`; the app runs with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=1` and behaves exactly as before, with no code change; data survives `docker compose restart redis` and `docker compose down`; `docker compose down -v` erases it; the Pi deployment, its Redis 6.2.6 and Database 0 are untouched.
 
 ## 8\. Definition of done
 
