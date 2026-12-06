@@ -200,6 +200,13 @@ mod tests {
     }
 
     #[test]
+    fn the_import_page_has_no_export_form() {
+        let body = render("", "/").0;
+        assert!(!body.contains("id=\"export-form\""));
+        assert!(body.contains("href=\"/export\""));
+    }
+
+    #[test]
     fn renders_file_reports_with_escape_and_status() {
         let summary = ImportSummary {
             files: vec![report("<unsafe>.md", FileStatus::Imported)],

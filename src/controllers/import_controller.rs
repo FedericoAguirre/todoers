@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::{error_json, json_response, json_string, last_day_href};
 use crate::data::AppState;
 use crate::services::import_service::{
     self, FileStatus, ImportFile, ImportRequestError, ImportSummary,
@@ -7,10 +8,9 @@ use crate::services::import_service::{
 use crate::views::import_view;
 use axum::{
     extract::{Multipart, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
 };
-use chrono::Local;
 
 /// Largest accepted upload per file. Monthly Markdown files are far smaller.
 const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
@@ -87,12 +87,6 @@ fn web_error(headers: &HeaderMap, message: &str) -> Response {
     }
 }
 
-fn last_day_href(headers: &HeaderMap) -> String {
-    let date =
-        super::last_day(headers).unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
-    format!("/?date={date}")
-}
-
 /// Read the uploaded Markdown parts, enforcing count, size, type and UTF-8.
 async fn read_files(mut multipart: Multipart) -> Result<Vec<ImportFile>, String> {
     let mut files = Vec::new();
@@ -141,19 +135,6 @@ fn is_markdown(name: &str) -> bool {
     lower.ends_with(".md") || lower.ends_with(".markdown")
 }
 
-fn json_response(status: StatusCode, body: String) -> Response {
-    (
-        status,
-        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
-        body,
-    )
-        .into_response()
-}
-
-fn error_json(message: &str) -> String {
-    format!(r#"{{"error":{}}}"#, json_string(message))
-}
-
 fn summary_json(summary: &ImportSummary) -> String {
     let files: Vec<String> = summary.files.iter().map(file_json).collect();
     format!(
@@ -195,26 +176,6 @@ fn file_json(file: &import_service::FileReport) -> String {
         warnings.join(","),
         errors.join(","),
     )
-}
-
-fn json_string(value: &str) -> String {
-    let mut output = String::with_capacity(value.len() + 2);
-    output.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            character if (character as u32) < 0x20 => {
-                output.push_str(&format!("\\u{:04x}", character as u32));
-            }
-            character => output.push(character),
-        }
-    }
-    output.push('"');
-    output
 }
 
 #[cfg(test)]

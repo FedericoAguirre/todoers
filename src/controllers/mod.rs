@@ -1,5 +1,6 @@
 pub mod category_controller;
 pub mod day_controller;
+pub mod export_controller;
 pub mod import_controller;
 pub mod report_controller;
 pub mod todo_controller;
@@ -7,8 +8,8 @@ pub mod todo_controller;
 use std::collections::HashMap;
 
 use axum::{
-    http::{HeaderMap, HeaderValue, header},
-    response::Response,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use chrono::NaiveDate;
 
@@ -39,6 +40,49 @@ pub fn last_day(headers: &HeaderMap) -> Option<String> {
         .find(|(name, _)| *name == DAY_COOKIE)
         .map(|(_, value)| value.to_string())
         .filter(|value| NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok())
+}
+
+/// Link back to the currently viewed day, defaulting to today.
+pub fn last_day_href(headers: &HeaderMap) -> String {
+    let date =
+        last_day(headers).unwrap_or_else(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+    format!("/?date={date}")
+}
+
+/// JSON response shared by the import and export REST APIs.
+pub fn json_response(status: StatusCode, body: String) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+        body,
+    )
+        .into_response()
+}
+
+/// `{"error":"..."}` body with a JSON-escaped message.
+pub fn error_json(message: &str) -> String {
+    format!(r#"{{"error":{}}}"#, json_string(message))
+}
+
+/// Minimal JSON string escaper; avoids an extra serde dependency.
+pub fn json_string(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => output.push_str("\\\""),
+            '\\' => output.push_str("\\\\"),
+            '\n' => output.push_str("\\n"),
+            '\r' => output.push_str("\\r"),
+            '\t' => output.push_str("\\t"),
+            character if (character as u32) < 0x20 => {
+                output.push_str(&format!("\\u{:04x}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output.push('"');
+    output
 }
 
 /// Minimal URL-encoded form parser; avoids an extra serde dependency.

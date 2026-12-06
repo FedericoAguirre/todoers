@@ -22,25 +22,9 @@ async fn health() -> &'static str {
     "ok"
 }
 
-#[tokio::main]
-async fn main() {
-    let config = config::Config::from_env();
-    let connection = redis_client::connect(&config)
-        .await
-        .expect("failed to connect to Redis");
-
-    let categories = RedisCategoryRepository::new(connection.clone());
-    categories
-        .seed_defaults()
-        .await
-        .expect("failed to seed category catalog");
-
-    let state = AppState {
-        todos: Arc::new(RedisTodoRepository::new(connection.clone())),
-        categories: Arc::new(categories),
-    };
-
-    let app = Router::new()
+/// The full application router, shared by `main` and the end-to-end tests.
+fn app_router(state: AppState) -> Router {
+    Router::new()
         .route("/", get(controllers::day_controller::root))
         .route("/health", get(health))
         .route("/day", get(controllers::day_controller::filter))
@@ -60,6 +44,15 @@ async fn main() {
             get(controllers::import_controller::page)
                 .post(controllers::import_controller::upload)
                 .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
+        .route(
+            "/todos/export.csv",
+            get(controllers::export_controller::download),
+        )
+        .route("/export", get(controllers::export_controller::page))
+        .route(
+            "/api/todos/export",
+            get(controllers::export_controller::api),
         )
         .route(
             "/api/import",
@@ -87,11 +80,161 @@ async fn main() {
             delete(controllers::category_controller::remove),
         )
         .route("/static/{*path}", get(views::layout::asset))
-        .with_state(state);
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() {
+    let config = config::Config::from_env();
+    let connection = redis_client::connect(&config)
+        .await
+        .expect("failed to connect to Redis");
+
+    let categories = RedisCategoryRepository::new(connection.clone());
+    categories
+        .seed_defaults()
+        .await
+        .expect("failed to seed category catalog");
+
+    let state = AppState {
+        todos: Arc::new(RedisTodoRepository::new(connection.clone())),
+        categories: Arc::new(categories),
+    };
+
+    let app = app_router(state);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000")
         .await
         .expect("failed to bind port 3000");
     println!("todoers listening on {}", listener.local_addr().unwrap());
     axum::serve(listener, app).await.expect("server failed");
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+    use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
+    use crate::data::traits::TodoRepository;
+    use crate::models::todo::Todo;
+
+    /// Spawn the real router on an ephemeral port with one seeded TODO.
+    async fn spawn_app() -> String {
+        let todos = MemoryTodoRepository::default();
+        todos
+            .save(&Todo::new("2026-12-01", "Task", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let state = AppState {
+            todos: Arc::new(todos),
+            categories: Arc::new(MemoryCategoryRepository::default()),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app_router(state)).await.unwrap();
+        });
+        address.to_string()
+    }
+
+    /// Minimal HTTP/1.1 GET over a raw socket; no client crate needed.
+    async fn get(address: &str, path: &str) -> (u16, String, String) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, head.to_string(), body.to_string())
+    }
+
+    #[tokio::test]
+    async fn export_page_serves_the_menu_and_the_export_form() {
+        let address = spawn_app().await;
+        let (status, _headers, body) = get(&address, "/export").await;
+        assert_eq!(status, 200);
+        // Menu: Export is the active entry and appears in the nav.
+        assert!(
+            body.contains("href=\"/export\" class=\"nav-link is-active\" aria-current=\"page\"")
+        );
+        assert!(body.contains(">Export</a>"));
+        // Webpage + form: a GET form posting to the CSV route with both dates.
+        assert!(body.contains("id=\"export-form\""));
+        assert!(body.contains("method=\"get\" action=\"/todos/export.csv\""));
+        assert!(body.contains("id=\"export-start\" name=\"start\" type=\"date\""));
+        assert!(body.contains("id=\"export-end\" name=\"end\" type=\"date\""));
+        assert!(body.contains("Download CSV"));
+        // The import form is not on this page.
+        assert!(!body.contains("id=\"import-form\""));
+    }
+
+    #[tokio::test]
+    async fn import_page_keeps_only_the_import_form() {
+        let address = spawn_app().await;
+        let (status, _headers, body) = get(&address, "/import").await;
+        assert_eq!(status, 200);
+        assert!(body.contains("id=\"import-form\""));
+        assert!(!body.contains("id=\"export-form\""));
+        assert!(body.contains("href=\"/import\" class=\"nav-link is-active\""));
+        assert!(body.contains("href=\"/export\""));
+    }
+
+    #[tokio::test]
+    async fn export_csv_route_serves_the_attachment_through_the_router() {
+        let address = spawn_app().await;
+        let (status, headers, body) = get(
+            &address,
+            "/todos/export.csv?start=2026-12-01&end=2026-12-01",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(headers.contains("content-type: text/csv; charset=utf-8"));
+        assert!(
+            headers.contains(
+                "content-disposition: attachment; filename=\"todos_20261201_20261201.csv\""
+            )
+        );
+        assert!(body.starts_with("key,date,weekday,priority,description,category,is_done"));
+        assert!(body.contains("todo:20261201:priority:1"));
+    }
+
+    #[tokio::test]
+    async fn api_export_route_serves_the_same_csv_through_the_router() {
+        let address = spawn_app().await;
+        let (status, headers, body) = get(
+            &address,
+            "/api/todos/export?start=2026-12-01&end=2026-12-01",
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(headers.contains("content-type: text/csv; charset=utf-8"));
+        assert!(body.contains("todo:20261201:priority:1"));
+    }
+
+    #[tokio::test]
+    async fn export_routes_reject_bad_ranges_through_the_router() {
+        let address = spawn_app().await;
+        let (status, _headers, body) = get(&address, "/api/todos/export?end=2026-12-01").await;
+        assert_eq!(status, 400);
+        assert_eq!(body, r#"{"error":"missing_start"}"#);
+
+        let (status, _headers, body) = get(
+            &address,
+            "/todos/export.csv?start=2026-12-05&end=2026-12-01",
+        )
+        .await;
+        assert_eq!(status, 400);
+        assert!(body.contains("role=\"alert\""));
+    }
 }
