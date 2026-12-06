@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use redis::aio::MultiplexedConnection;
+use redis::aio::ConnectionManager;
 
 use super::traits::CategoryRepository;
 use crate::models::category::Category;
@@ -9,11 +9,11 @@ const CATEGORY_SET: &str = "category:list";
 /// Redis-backed category catalog. The only place the category set is read or written.
 #[derive(Clone)]
 pub struct RedisCategoryRepository {
-    connection: MultiplexedConnection,
+    connection: ConnectionManager,
 }
 
 impl RedisCategoryRepository {
-    pub fn new(connection: MultiplexedConnection) -> Self {
+    pub fn new(connection: ConnectionManager) -> Self {
         Self { connection }
     }
 

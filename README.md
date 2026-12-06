@@ -8,7 +8,7 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 
 - **Language**: Rust (edition 2024)
 - **Web framework**: Axum 0.8 (server-side rendered HTML), Tokio runtime
-- **Storage**: Redis 6.2+ via the `redis` crate (async/Tokio)
+- **Storage**: Redis 6.2+ via the `redis` crate (async/Tokio), held through `redis::aio::ConnectionManager` so dropped connections and server restarts recover automatically
 - **Local development Redis**: Docker Compose (`docker-compose.yml`, `redis:6.2-alpine`, localhost only); the Raspberry Pi keeps its own system Redis, and Docker is never part of the deployed artifact
 - **Frontend**: HTMX 2 (vendored), Tailwind CSS (one served stylesheet, `static/styles.css`), ES modules in `static/js/`; charts are server-rendered SVG with no chart library
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
@@ -35,7 +35,9 @@ The app reads two environment variables:
 
 Development and the Pi differ only by `REDIS_DB` (and the host in `REDIS_URL` if Redis lives elsewhere). Nothing in the code changes between environments.
 
-On startup the app connects to Redis and seeds the catalog with `Shopping`, `Home`, `Personal`, and `Work`, so Redis must be reachable before launch.
+On startup the app connects to Redis and seeds the catalog with `Shopping`, `Home`, `Personal`, and `Work`, so Redis must be reachable before launch: if the connection or the startup `PING` fails, the process exits instead of starting lazily.
+
+The data layer holds a `redis::aio::ConnectionManager`, not a bare connection, so a Redis restart or a dropped connection recovers on its own — no app restart. The database is encoded in the Redis client, so it is re-selected on every reconnect (Database 1 in development stays Database 1, Database 0 on the Pi stays Database 0). Each command makes at most two bounded connection attempts (2 s timeout each, one short retry), so a request fails within seconds while Redis is down instead of hanging: the Reports page returns its 503 page, writes return an error, and `list_for_date` keeps its documented tolerant empty result. The next request after Redis returns triggers the reconnect and normal service resumes.
 
 ### Local Redis in Docker (development)
 
@@ -106,13 +108,13 @@ cargo test
 cargo build --release
 ```
 
-The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read against Database 15:
+The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read, the `ConnectionManager` reconnect and the database selection against Database 15:
 
 ```bash
-cargo test redis_todo_repository -- --ignored --test-threads=1
+cargo test -- --ignored --test-threads=1
 ```
 
-`REDIS_TEST_URL` overrides the default `redis://127.0.0.1:6379`; the tests select Database 15 and never touch the development data in Database 1.
+`REDIS_TEST_URL` overrides the default `redis://127.0.0.1:6379`; the tests select Database 15 and never touch the development data in Database 1. The reconnect test drops every normal server connection with `CLIENT KILL` (the killer connection survives via `SKIPME yes`), then checks that the same manager serves reads and writes again from Database 15. Without a live Redis, `cargo test` still covers the fail-fast path: a connection to `redis://127.0.0.1:1` must error within seconds instead of hanging.
 
 Cross-compilation check for the Raspberry Pi target:
 
@@ -154,6 +156,32 @@ redis-cli -n 1 SMEMBERS category:list
 ```
 
 The stored hash contains `date`, `todo`, `priority`, `is_done`, `weekday`, and `category`. Added-row priorities are tracked in the internal key `todo:YYYYMMDD:next`.
+
+### Verify Redis reconnect and database selection
+
+With the app running against the Docker Redis on Database 1, stop and start Redis underneath it:
+
+```bash
+# 1. Write through the app and keep the value.
+curl -s -X PATCH -d 'todo-1=Before restart' \
+  http://localhost:3000/todos/2026-12-05/1/description
+
+# 2. Stop Redis. Requests fail promptly, never hang.
+docker compose stop redis
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/reports   # 503
+curl -s -o /dev/null -w '%{http_code}\n' -X PATCH \
+  -d 'todo-1=While down' http://localhost:3000/todos/2026-12-05/1/description  # 500
+
+# 3. Start Redis again. No app restart.
+docker compose up -d redis
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3000/reports   # 503 on the first try, 200 after
+curl -s -X PATCH -d 'todo-1=After restart' \
+  http://localhost:3000/todos/2026-12-05/1/description
+redis-cli -n 1 HGET todo:20261205:priority:1 todo   # After restart
+redis-cli -n 0 HGET todo:20261205:priority:1 todo   # empty: still Database 1
+```
+
+The first request after Redis returns may still fail because it is the one that discovers the new connection; the following request succeeds. Startup keeps failing fast: with Redis stopped, `./target/debug/todoers` exits immediately with `failed to connect to Redis`.
 
 ### HTTP contract examples
 
