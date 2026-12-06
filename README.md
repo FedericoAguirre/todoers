@@ -93,9 +93,11 @@ Above the TODO list, the **progress gadget** shows the selected day's total, com
 
 The navigation menu is rendered on every page. The active entry is highlighted and marked with `aria-current="page"`. The Categories link opens `/categories`, where categories can be added and removed, and the Reports link opens `/reports`. The most recently viewed day is remembered, so clicking Todos after visiting Categories returns to the same day with its saved TODOs. The Todos page no longer contains add-category controls; its dropdown reads `category:list` on render.
 
-The **Reports** page summarizes completion performance for a week, month, calendar quarter or calendar year, defaulting to the current week. It shows planned, completed and pending counts, a completion rate, active and perfect days, the perfect-day streak, a category breakdown, a weekday pattern, a trend and a comparison against the previous equivalent period and the same period last year. Future-dated TODOs count only as "planned ahead"; today's pending TODOs lower the rate but are labeled "in progress" and do not break the streak. Changing the period submits the same page through HTMX; with JavaScript disabled the form still works. The trend is a server-rendered SVG with a text-equivalent data table, and **Download chart (SVG)** saves a self-contained image with the period and completion rate — the only export, since CSV/PDF data exports remain out of scope.
+The **Reports** page summarizes completion performance for a week, month, calendar quarter or calendar year, defaulting to the current week. It shows planned, completed and pending counts, a completion rate, active and perfect days, the perfect-day streak, a category breakdown, a weekday pattern, a trend and a comparison against the previous equivalent period and the same period last year. Future-dated TODOs count only as "planned ahead"; today's pending TODOs lower the rate but are labeled "in progress" and do not break the streak. Changing the period submits the same page through HTMX; with JavaScript disabled the form still works. The trend is a server-rendered SVG with a text-equivalent data table, and **Download chart (SVG)** saves a self-contained image with the period and completion rate.
 
 The **Import** page (`/import`) loads 1 to 3 monthly Markdown files through a multi-file picker (or the same service through the REST API). A file declares its month with `# TODOS YYYYMM` and each day with `## YYYYMMDD - Weekday`; every TODO is `- [ ] N. Description | Category`, where `[x]`/`[X]` means done and the category is optional. The day date is authoritative: the weekday is recomputed, and a Spanish weekday-name mismatch is only a warning. A file with any syntax error is rejected as a whole with line-level messages and writes nothing, while valid files in the same request still import. Importing a date replaces that date's stored TODOs (the source is not merged, so re-importing a corrected month is idempotent); dates absent from the upload are untouched. New categories are added to the shared catalog. The page lists every file processed in the current view with its status, month, day/TODO counts, categories added, warnings and errors.
+
+The same page has an **Export TODOs** form: pick a start and an end date (the end defaults to today) and download every TODO in the range as a CSV file. The file has one header row (`key,date,weekday,priority,description,category,is_done`) and one row per recorded TODO ordered by date then priority; descriptions are escaped per RFC 4180, and the download is named `todos_YYYYMMDD_YYYYMMDD.csv`. An empty range downloads nothing and shows a notice instead. The same export is available from the REST API.
 
 ## Testing the implemented workflows locally
 
@@ -145,6 +147,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 8. **Progress gadget** — open a day with recorded TODOs and confirm the gadget above the list shows the total, completed and pending counts plus the completion ring and percentage. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Add a description to an empty row and confirm the total increases immediately; clear it and confirm the total drops. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
 9. **Reports** — record TODOs on a few days of the current week (some done, some pending, at least one empty category) and on the same week one year earlier. Open `/reports` and confirm the summary, day-by-day trend, category breakdown, weekday pattern and both comparisons. Switch to month, quarter and year and confirm the trend granularity changes (day, day, Monday-based week, month) and the year mode shows a single baseline. Check that future-dated TODOs appear only under "planned ahead", that today is labeled in progress, and that a category named `Uncategorized` is merged with a footnote. Use the keyboard only to change the period, then activate **Download chart (SVG)** and open the saved file: it must show the period label, the completion rate and the bars with no missing text.
 10. **Import** — open `/import` and choose `ai/features/todos/006_import_todos/TODOS - 202511.md`. Confirm the summary reports one imported file, 30 days, 139 TODOs and the categories added, and that the file list shows those figures. Open `/day/2025-11-01` and confirm the imported rows and done states. Change one imported TODO in Redis, re-import the same file, and confirm the date was replaced (no duplicate) and other dates were untouched. Upload a file with a broken TODO line and confirm it is rejected with a line number, reports zeros, and writes nothing; then upload it together with a valid file and confirm only the valid file imports. Try four files and confirm the request is refused with a clear message. Repeat the import with keyboard only at 360 px width.
+11. **Export** — on `/import`, pick a start and end date that contain TODOs (one of them with a comma or a quote in its description) and press **Download CSV**. Open the file: header row, one row per TODO ordered by date then priority, RFC 4180 escaping, `todos_YYYYMMDD_YYYYMMDD.csv` as the name. Leave the end date empty and confirm it defaults to today. Pick an empty range and confirm no file downloads and the page shows a notice. Submit an inverted range and confirm the 400 page. Repeat with `curl` against `/api/todos/export`: valid range returns the same CSV, empty range returns 404 `no_todos_in_range`, missing start/invalid date/inverted range return 400 JSON. Use the form with keyboard only at 360 px width.
 
 ### Verify persistence directly in Redis
 
@@ -194,6 +197,8 @@ curl http://localhost:3000/categories             # Categories page
 curl 'http://localhost:3000/reports?period=week'   # Reports page (current week)
 curl -OJ 'http://localhost:3000/reports/trend.svg?period=month&date=2026-11-15'
 curl http://localhost:3000/import                  # Import page
+curl -OJ 'http://localhost:3000/todos/export.csv?start=2026-12-01&end=2026-12-05'  # Export CSV
+curl http://localhost:3000/api/todos/export?start=2026-12-01&end=2026-12-05      # Export CSV (API)
 curl -L 'http://localhost:3000/day?date=2026-11-27'
 
 curl -X PATCH -d 'todo=Buy+supplies+for+the+Raspberry+Pi' \
@@ -256,6 +261,18 @@ Successful and partially successful responses use this shape (line-level problem
 `status` is `imported` when every file was written, `partial` when some files were rejected, and `rejected` when none were. HTTP status is `200` when all files import, `422 Unprocessable Entity` when any file is rejected (valid files are still imported), and `400 Bad Request` for request-level problems such as no file, more than 3 files, a non-Markdown/UTF-8 file, or an oversized file. Request-level failures return `{"error":"..."}`.
 
 Import semantics: each imported date replaces that date's stored TODOs; dates not present in the upload are untouched. The day-heading date is authoritative, weekday is recomputed (Monday = 1), and a Spanish weekday-name mismatch is reported as a warning. Priorities are preserved, must be positive and unique within a date. Non-empty categories are added to `category:list` when missing. A file is parsed in full before it is written, so a malformed file writes nothing.
+
+### Export REST API
+
+`GET /api/todos/export?start=YYYY-MM-DD&end=YYYY-MM-DD` returns the TODOs in the range as a CSV attachment named `todos_YYYYMMDD_YYYYMMDD.csv` (`text/csv; charset=utf-8`). The web form on `/import` submits the same request to `GET /todos/export.csv`; both entry points share one range validation and one CSV service.
+
+```bash
+curl -OJ 'http://localhost:3000/api/todos/export?start=2026-12-01&end=2026-12-05'
+```
+
+A missing `end` defaults to today; a missing `start`, an invalid date, or a range whose start is after its end returns `400` with `{"error":"missing_start"}`, `{"error":"invalid_date"}` or `{"error":"inverted_range"}`. When the range has no TODOs the API returns `404` with `{"error":"no_todos_in_range"}` (the web page shows a notice instead of a file). A store failure returns `503` with `{"error":"store_unavailable"}` on the API and a retry page on the web route. There is no limit on the length of the range.
+
+The CSV has one header row, `key,date,weekday,priority,description,category,is_done`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
 
 ## Deployment note
 

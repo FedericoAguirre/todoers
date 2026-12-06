@@ -62,6 +62,14 @@ async fn main() {
                 .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
         )
         .route(
+            "/todos/export.csv",
+            get(controllers::export_controller::download),
+        )
+        .route(
+            "/api/todos/export",
+            get(controllers::export_controller::api),
+        )
+        .route(
             "/api/import",
             post(controllers::import_controller::api)
                 .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
