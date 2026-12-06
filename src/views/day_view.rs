@@ -83,7 +83,7 @@ pub fn render_main(
     <form method="get" action="/day">
       <label for="day-filter-date">Show TODOs for</label>
       <input type="date" id="day-filter-date" name="date" value="{date}"
-        hx-get="/day" hx-trigger="change" hx-include="this">
+        hx-get="/day" hx-trigger="change delay:500ms" hx-sync="this:replace" hx-include="this">
       <button type="submit" class="button">View day</button>
     </form>
     <div class="day-nav">
@@ -172,6 +172,22 @@ mod tests {
         assert!(!body.contains("id=\"category-form\""));
         assert!(!body.contains("name=\"name\""));
         assert!(body.contains("id=\"clone-form\""));
+    }
+
+    #[test]
+    fn day_filter_debounces_date_change_to_keep_keyboard_year_editing_intact() {
+        let body = render_main("2026-11-26", &[], &[], true, None);
+        // Scope to the day-filter input tag: the row checkbox/category triggers
+        // legitimately use a bare `change` (they fire once per toggle/selection).
+        let start = body.find("id=\"day-filter-date\"").unwrap();
+        let end = start + body[start..].find('>').unwrap();
+        let day_filter = &body[start..end];
+        // A bare `change` trigger fires on every year digit of a date input and
+        // navigates away mid-edit, destroying focus. The trigger must be
+        // debounced and replace any in-flight request so typing a year works.
+        assert!(day_filter.contains("hx-trigger=\"change delay:500ms\""));
+        assert!(day_filter.contains("hx-sync=\"this:replace\""));
+        assert!(!day_filter.contains("hx-trigger=\"change\""));
     }
 
     #[test]
