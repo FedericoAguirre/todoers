@@ -36,4 +36,5 @@ Specs writing,240,Muse (Whatsapp),2026-12-05 15:37:00,2026-12-05 16:02:00,,,,0,"
 007_redis_docker,60,Big Pickle (opencode/big-pickle),2026-12-05 18:35:47,2026-12-05 18:37:53,,,,0,
 008_HGETALL_pipeline,90,Big Pickle (opencode/big-pickle),2026-12-05 19:03:38,2026-12-05 19:07:43,,,,0,
 009_Use_ConnectionManager_for_reconnect,105,Big Pickle,2026-12-05 19:17:53,2026-12-05 19:28:36,,,,0,
-010_export_todos,240,Qwen4 Max (opencode-go/qwen4-max),2026-12-05 20:01:37,2026-12-05 20:06:38,,2026-12-05 20:20:03,2026-12-05 20:33:27,2,"The fices were due to a plan cut off"
+010_export_todos,240,Qwen4 Max (opencode-go/qwen4-max),2026-12-05 20:01:37,2026-12-05 20:06:38,,2026-12-05 20:20:03,2026-12-05 20:33:27,2,The fixes were due to a plan cut off
+011_calendar_input_keyboard_fix,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-05 20:55:24,2026-12-05 20:59:50,,,,0,

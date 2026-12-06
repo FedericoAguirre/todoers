@@ -85,7 +85,7 @@ cargo run --release
 
 Then open <http://localhost:3000>. The root path renders the Todos page for today; a specific day can be opened directly at `/?date=YYYY-MM-DD` or `/day/YYYY-MM-DD` (for example <http://localhost:3000/day/2026-11-26>). The Todos page is the default landing page.
 
-Use the date picker in the page header to filter to any day — past or future. Changing the date automatically filters to that day via HTMX; the "View day" button is kept as a no-JavaScript fallback. Both go through `/day?date=YYYY-MM-DD` and land on that day's view, so only that day's TODOs are shown. The Previous day / Today / Next day links provide quick navigation.
+Use the date picker in the page header to filter to any day — past or future. Changing the date automatically filters to that day via HTMX; the change is debounced (500 ms) and replaces any in-flight request, so typing a year with the keyboard is not interrupted mid-edit. The "View day" button is kept as a no-JavaScript fallback. Both go through `/day?date=YYYY-MM-DD` and land on that day's view, so only that day's TODOs are shown. The Previous day / Today / Next day links provide quick navigation.
 
 Below the TODO list, the **Clone day** control copies the selected day's TODOs to another date chosen with a date picker. Each copy keeps its description, priority and category, recomputes the weekday for the target date and starts with `is_done = false`. The source day is untouched; on a target day that already has TODOs the copies are appended after the highest existing priority, so nothing is overwritten. The clone is not deduplicated: running it twice creates two copies, and the confirmation message reports the number of TODOs cloned and the target date. After cloning, the view and the date picker follow the target date. The control is disabled with an explanation when the selected day has no TODOs.
 
@@ -130,7 +130,7 @@ cargo check --release --target arm-unknown-linux-gnueabihf
 With Redis and the app running, open a day with no TODOs (for example `/day/2026-11-26`):
 
 1. **Initial view** — the page shows the selected date, the weekday name with its numeric value (2026-11-26 is Thursday, weekday 4), and exactly six empty rows for priorities 1–6. The category dropdowns contain Shopping, Home, Personal, and Work.
-2. **Auto-save** — type a description in row 1 and choose a category. Without pressing save, re-select the day; the description and selected category are still there.
+2. **Auto-save** — type a description in row 1 and choose a category. Without pressing save, re-select the day; the description and selected category are still there. When re-selecting, type a four-digit year into the "Show TODOs for" picker with the keyboard and confirm all four digits are kept and the view only filters after you finish typing (no navigation mid-year).
 3. **Done state** — tick the row's checkbox and re-select the day; the checkbox stays checked.
 4. **Add categories** — open the Categories page, add `Errands`, and confirm it appears in the list and in every Todos dropdown. Adding `shopping` again is rejected as a duplicate (HTTP 409). Deleting a category removes it from the list and from future dropdowns.
 5. **More than six TODOs** — click "Add another TODO" three times; new rows get priorities 7, 8, and 9. Type a description into row 7, re-select the day, and confirm it persists while the untouched rows remain empty.
