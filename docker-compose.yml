@@ -1,0 +1,25 @@
+# Development-only Redis. The Raspberry Pi keeps its own system Redis (6.2.6, Database 0).
+#
+#   docker compose up -d redis      # start
+#   docker compose stop redis       # stop, keep data
+#   docker compose down -v          # stop and delete all local TODOs and categories
+#
+# The port is bound to 127.0.0.1 only: this Redis is unauthenticated by design and
+# must never be reachable from the local network.
+services:
+  redis:
+    image: redis:6.2-alpine
+    container_name: todoers-redis
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  redis-data:

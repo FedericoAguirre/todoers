@@ -9,6 +9,7 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 - **Language**: Rust (edition 2024)
 - **Web framework**: Axum 0.8 (server-side rendered HTML), Tokio runtime
 - **Storage**: Redis 6.2+ via the `redis` crate (async/Tokio)
+- **Local development Redis**: Docker Compose (`docker-compose.yml`, `redis:6.2-alpine`, localhost only); the Raspberry Pi keeps its own system Redis, and Docker is never part of the deployed artifact
 - **Frontend**: HTMX 2 (vendored), Tailwind CSS (one served stylesheet, `static/styles.css`), ES modules in `static/js/`; charts are server-rendered SVG with no chart library
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
 - **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries
@@ -20,19 +21,50 @@ The data layer is the only place that talks to Redis; controllers and views neve
 ### Prerequisites
 
 - Rust stable with edition 2024 support
-- A Redis server (no authentication required)
+- Docker (development only) for the local Redis, or any reachable Redis server (no authentication required)
 - Optional: Node.js/npm only if you want to rebuild the Tailwind stylesheet
 
 ### Configure Redis
 
 The app reads two environment variables:
 
-| Variable | Default | Development example | Raspberry Pi example |
+| Variable | Default | Development (local Docker) | Raspberry Pi |
 | - | - | - | - |
-| `REDIS_URL` | `redis://127.0.0.1:6379` | `redis://192.168.100.254:6379` | `redis://127.0.0.1:6379` |
+| `REDIS_URL` | `redis://127.0.0.1:6379` | `redis://127.0.0.1:6379` | `redis://127.0.0.1:6379` |
 | `REDIS_DB` | `0` | `1` | `0` |
 
+Development and the Pi differ only by `REDIS_DB` (and the host in `REDIS_URL` if Redis lives elsewhere). Nothing in the code changes between environments.
+
 On startup the app connects to Redis and seeds the catalog with `Shopping`, `Home`, `Personal`, and `Work`, so Redis must be reachable before launch.
+
+### Local Redis in Docker (development)
+
+Development uses a local Redis container instead of a shared or remote instance, so you can work offline and keep development data separate from production:
+
+```bash
+docker compose up -d redis     # start Redis in the background
+docker compose stop redis      # stop it, keeping the stored data
+docker compose down            # stop and remove the container, keeping the named volume
+docker compose down -v         # stop and delete the volume — this erases all local TODOs and categories
+```
+
+The container pins `redis:6.2-alpine` (the same 6.2 major as the Pi's Redis 6.2.6), listens only on `127.0.0.1:6379` — never on the local network, since it is unauthenticated — and stores its data in the named volume `todoers_redis-data`. Data survives container restarts, including `docker compose down`; only `docker compose down -v` deletes it.
+
+Run the app against it with:
+
+```bash
+export REDIS_URL=redis://127.0.0.1:6379
+export REDIS_DB=1
+cargo run --release
+```
+
+Reset the local data at any time by recreating the volume:
+
+```bash
+docker compose down -v && docker compose up -d redis
+```
+
+The Raspberry Pi is unaffected: it keeps its own system Redis 6.2.6 on Database 0, and Docker is not part of the deployed artifact.
 
 ### Build and run
 
@@ -44,7 +76,7 @@ On startup the app connects to Redis and seeds the catalog with `Shopping`, `Hom
 # npx tailwindcss -i tailwind.css -o static/styles.css --minify
 
 # Build and run (listens on 0.0.0.0:3000)
-export REDIS_URL=redis://192.168.100.254:6379
+export REDIS_URL=redis://127.0.0.1:6379
 export REDIS_DB=1
 cargo run --release
 ```
@@ -62,13 +94,6 @@ The navigation menu is rendered on every page. The active entry is highlighted a
 The **Reports** page summarizes completion performance for a week, month, calendar quarter or calendar year, defaulting to the current week. It shows planned, completed and pending counts, a completion rate, active and perfect days, the perfect-day streak, a category breakdown, a weekday pattern, a trend and a comparison against the previous equivalent period and the same period last year. Future-dated TODOs count only as "planned ahead"; today's pending TODOs lower the rate but are labeled "in progress" and do not break the streak. Changing the period submits the same page through HTMX; with JavaScript disabled the form still works. The trend is a server-rendered SVG with a text-equivalent data table, and **Download chart (SVG)** saves a self-contained image with the period and completion rate — the only export, since CSV/PDF data exports remain out of scope.
 
 The **Import** page (`/import`) loads 1 to 3 monthly Markdown files through a multi-file picker (or the same service through the REST API). A file declares its month with `# TODOS YYYYMM` and each day with `## YYYYMMDD - Weekday`; every TODO is `- [ ] N. Description | Category`, where `[x]`/`[X]` means done and the category is optional. The day date is authoritative: the weekday is recomputed, and a Spanish weekday-name mismatch is only a warning. A file with any syntax error is rejected as a whole with line-level messages and writes nothing, while valid files in the same request still import. Importing a date replaces that date's stored TODOs (the source is not merged, so re-importing a corrected month is idempotent); dates absent from the upload are untouched. New categories are added to the shared catalog. The page lists every file processed in the current view with its status, month, day/TODO counts, categories added, warnings and errors.
-
-For a quick local Redis without touching a shared instance:
-
-```bash
-redis-server --port 6390 --save "" --appendonly no
-REDIS_URL=redis://127.0.0.1:6390 REDIS_DB=0 cargo run --release
-```
 
 ## Testing the implemented workflows locally
 
@@ -101,7 +126,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 7. **Canonical example** — store the reference record and open its day:
 
    ```bash
-   redis-cli -n 0 HSET todo:20261126:priority:1 \
+   redis-cli -n 1 HSET todo:20261126:priority:1 \
      date 2026-11-26 todo "Buy supplies for the Raspberry Pi" \
      priority 1 is_done false weekday 4 category Shopping
    ```
@@ -113,9 +138,11 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
 
 ### Verify persistence directly in Redis
 
+These commands read the development database (`-n 1`). On the Pi the same data lives in Database 0.
+
 ```bash
-redis-cli -n 0 HGETALL todo:20261126:priority:1
-redis-cli -n 0 SMEMBERS category:list
+redis-cli -n 1 HGETALL todo:20261126:priority:1
+redis-cli -n 1 SMEMBERS category:list
 ```
 
 The stored hash contains `date`, `todo`, `priority`, `is_done`, `weekday`, and `category`. Added-row priorities are tracked in the internal key `todo:YYYYMMDD:next`.
