@@ -7,7 +7,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 - **What it is:** a single-user TODO application. One day at a time: pick a day in the calendar, manage that day's TODOs (description, priority 1–6, category, `is_done`), and track progress.  
 - **Stack:** Rust \+ Axum, server-side rendered frontend, HTMX, Tailwind, Redis (unauthenticated). No client-side router, no SPA framework.  
 - **Dev machine:** macOS, MacBook Pro M3. Development Redis runs in Docker (`docker compose up -d redis`): Redis 6.2 pinned, `127.0.0.1:6379` localhost-only, Database 1, data in the named volume `todoers_redis-data`.  
-- **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local system Redis 6.2.6 on the default port, Database 0. Deploy by copying the binary over SSH. A GitHub workflow cross-compiles for Raspberry Pi and x86\_64. Docker is development-only and never part of the deployed artifact.  
+- **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local system Redis 6.2.6 on the default port, Database 0. Deploy with `scripts/deploy.sh` (cross-compile, `scp` to the Pi's `$HOME`, systemd service install/update + restart), driven by a git-ignored `.env` (template: `.env.example`). A GitHub workflow cross-compiles for Raspberry Pi and x86\_64. Docker is development-only and never part of the deployed artifact.  
 
 ## 2\. Architecture — non-negotiable
 
@@ -81,7 +81,7 @@ Source of truth for AI agents and developers working on the Todoers app.
    + test, then move on. Do not stack unrelated stories in one change.  
 4. Before pushing: `cargo fmt`, `cargo clippy`, `cargo test`, and a manual pass of the story's acceptance criteria (§7).  
 5. Cross-compile check: the GitHub workflow builds for Pi (armv6l) and x86\_64. A change that builds on macOS but breaks the Pi target is not done.  
-6. Deploy: copy the binary over SSH to the Pi, restart the service, and smoke-test `GET /` plus one autosave edit against the Pi's Redis.
+6. Deploy: run `scripts/deploy.sh` (reads `.env`; builds the armv6l binary, `scp`s it to the Pi's `$HOME`, installs/updates the `todoers` systemd service via `scripts/pi/install-service.sh`, restarts it and health-checks `/health`), then smoke-test `GET /` plus one autosave edit against the Pi's Redis. See README → "Raspberry Pi / Service Deployment". The helper keeps the previous binary at `/usr/local/bin/todoers.prev` for rollback.
 
 ## 6\. Testing
 
@@ -99,6 +99,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 - **Import:** menu entry active on `/import`; 1–3 files accepted, 4 refused; each file's status, month, day/TODO counts, categories added, warnings and errors are visible and the processed files stay listed in the current view; malformed file rejected with line numbers and writes nothing; valid files in the same request still import; imported dates replace stored TODOs while other dates stay untouched; weekday mismatches warn; categories appear immediately; the REST API returns the documented JSON for success, partial and request errors; keyboard-only use works at 360 px.
 - **Export:** menu entry active on `/export`; the Export page holds the date-range GET form and the Import page has no export form; a valid range downloads `todos_YYYYMMDD_YYYYMMDD.csv` as `text/csv; charset=utf-8` with the header row and RFC 4180 escaping, ordered by date then priority; a missing end defaults to today; missing start / invalid date / inverted range return 400 (web notice page, API JSON); an empty range shows a web notice and the API returns 404 `no_todos_in_range`; a store failure returns the 503 retry page (web) and JSON (API); keyboard-only use works at 360 px.
 - **Local Redis in Docker:** `docker compose up -d redis` starts a Redis 6.2 container reachable only on `127.0.0.1:6379`; the app runs with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=1` and behaves exactly as before, with no code change; data survives `docker compose restart redis` and `docker compose down`; `docker compose down -v` erases it; the Pi deployment, its Redis 6.2.6 and Database 0 are untouched.
+- **Raspberry Pi deploy:** README has a "Raspberry Pi / Service Deployment" section with installation and update instructions; `scripts/deploy.sh` builds the armv6l binary, `scp`s it to the Pi's `$HOME`, updates/restarts the `todoers` systemd service and health-checks `/health`; `scripts/pi/install-service.sh` is idempotent (first install and update) and keeps `/usr/local/bin/todoers.prev` for rollback; every `.env` variable is documented in the README and `.env.example` is committed while `.env` stays git-ignored; `--dry-run` prints the full plan without touching the Pi; `shellcheck` passes on both scripts.
 
 ## 8\. Definition of done
 

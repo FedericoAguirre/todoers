@@ -12,7 +12,7 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 - **Local development Redis**: Docker Compose (`docker-compose.yml`, `redis:6.2-alpine`, localhost only); the Raspberry Pi keeps its own system Redis, and Docker is never part of the deployed artifact
 - **Frontend**: HTMX 2 (vendored), Tailwind CSS (one served stylesheet, `static/styles.css`), ES modules in `static/js/`; charts are server-rendered SVG with no chart library
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
-- **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries
+- **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries, and `scripts/deploy.sh` automates the service deployment (see [Raspberry Pi / Service Deployment](#raspberry-pi--service-deployment))
 
 The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. A day's TODOs are read with one `SCAN` pass (`COUNT 100`) plus pipelined `HGETALL` batches of 256, and Reports read the whole history with one `SCAN` pass (`COUNT 500`) plus the same pipelined batches — never `KEYS` and never one round trip per hash. For example, loading a 300-TODO day costs 5 network round trips (3 `SCAN` calls plus 2 batches) instead of 303. Reports compute every metric per request with no cache or index.
 
@@ -275,6 +275,96 @@ A missing `end` defaults to today; a missing `start`, an invalid date, or a rang
 
 The CSV has one header row, `key,date,weekday,priority,description,category,is_done`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
 
-## Deployment note
+## Raspberry Pi / Service Deployment
 
-The release workflow in `.github/workflows/release.yml` builds binaries for `arm-unknown-linux-gnueabihf` and `x86_64-unknown-linux-gnu`. Copy the armv6l binary to the Raspberry Pi over SSH and run it with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`. Redis is unauthenticated in both environments, so keep port 6379 on a trusted private network.
+The Pi runs Todoers as a **systemd service** (`todoers`) backed by its own system Redis 6.2.6 on Database 0. The release binary is self-contained — the stylesheet, HTMX and the ES modules are embedded at compile time — so deploying is copying a single file. `scripts/deploy.sh` automates the whole process: cross-compile → `scp` to the Pi's `$HOME` → install/update the service through `scripts/pi/install-service.sh` → restart → health check.
+
+### Prerequisites
+
+- **Raspberry Pi**: Raspberry Pi 2 Model B (Raspbian Bullseye, armv6l), reachable over the network, with a sudo-capable user (the default `pi` qualifies), systemd, `curl`, and a running local Redis (`sudo apt install redis-server`). Redis is unauthenticated: keep it on a trusted private network.
+- **Dev machine**: Rust stable with the Pi target installed, and one cross-build path (the script auto-detects them in this order):
+  1. `cross` with Docker running — the same toolchain CI uses (`cargo install cross --locked`);
+  2. `cargo-zigbuild` with `zig` (`cargo install cargo-zigbuild`, `brew install zig`);
+  3. plain `cargo build --target arm-unknown-linux-gnueabihf` with a configured `arm-linux-gnueabihf` linker.
+
+  ```bash
+  rustup target add arm-unknown-linux-gnueabihf
+  ```
+- **Authentication**: SSH keys are recommended (`ssh-copy-id pi@<host>`). For password auth, install `sshpass` (`brew install sshpass` on macOS, `sudo apt install sshpass` on Linux) and set `RASPBERRY_PASSWORD` in `.env`; without `sshpass` the script falls back to interactive password prompts.
+
+### Configuration (`.env`)
+
+Copy `.env.example` to `.env` (git-ignored — never commit real credentials) and fill in your values. Every variable:
+
+| Variable | Required | Default | Purpose |
+| - | - | - | - |
+| `RASPBERRY_USER` | yes | — | SSH user on the Pi; must have sudo rights |
+| `RASPBERRY_HOST` | yes | — | The Pi's IP address or hostname |
+| `RASPBERRY_PORT` | no | `22` | SSH port |
+| `RASPBERRY_PASSWORD` | no | empty | SSH password for non-interactive `scp`/`ssh` via `sshpass`. Empty means SSH keys or interactive prompts |
+| `REDIS_URL` | no | `redis://127.0.0.1:6379` | Redis the systemd service connects to (the Pi's own Redis) |
+| `REDIS_DB` | no | `0` | Redis database index; production is `0`, development is `1` |
+
+The app always listens on `0.0.0.0:3000` (fixed in `src/main.rs`); there is no port variable.
+
+### First-time installation
+
+```bash
+cp .env.example .env    # then edit with your Pi's details
+./scripts/deploy.sh
+```
+
+What the script does, in order:
+
+1. **Build** — cross-compiles `target/arm-unknown-linux-gnueabihf/release/todoers` (ELF 32-bit ARM, armhf).
+2. **Transfer** — `scp`s the binary to `~/todoers` and the helper to `~/install-service.sh` on the Pi (password auth through `sshpass` when configured).
+3. **Service update** — runs the helper over SSH. The helper backs up any installed binary to `/usr/local/bin/todoers.prev`, installs the new one to `/usr/local/bin/todoers`, writes `/etc/systemd/system/todoers.service` (runs as the SSH user, `Environment=REDIS_URL`/`REDIS_DB`, `Restart=on-failure`, ordered after `redis-server.service`), then `daemon-reload` + `enable` (boot persistence) + `restart`.
+4. **Health check** — waits for `GET /health` on the Pi (on failure it prints the journal tail and a rollback hint), then checks `http://<host>:3000/health` from the dev machine.
+
+Finish with the smoke test: open `http://<pi-host>:3000/`, confirm the Todos page renders, and make one autosave edit against the Pi's Redis.
+
+### Updating an existing installation
+
+The same command — the helper is idempotent, and Redis data is untouched by updates:
+
+```bash
+./scripts/deploy.sh               # rebuild + redeploy + restart
+./scripts/deploy.sh --skip-build  # reuse the existing binary (e.g. a CI artifact)
+./scripts/deploy.sh --dry-run     # print the plan without touching anything
+./scripts/deploy.sh --env-file PATH  # use an alternative .env file
+```
+
+To deploy a CI build instead of compiling locally: download the `todoers-armv6l` artifact from the release workflow (`.github/workflows/release.yml`, which builds armv6l and x86_64 on every `v*` tag), place it at `target/arm-unknown-linux-gnueabihf/release/todoers`, and run `./scripts/deploy.sh --skip-build`.
+
+### Service management (on the Pi)
+
+```bash
+systemctl status todoers
+sudo systemctl restart todoers
+sudo systemctl stop todoers
+journalctl -u todoers -f           # live logs
+```
+
+### Rollback
+
+Every update keeps the previous binary at `/usr/local/bin/todoers.prev`:
+
+```bash
+sudo install -m 0755 /usr/local/bin/todoers.prev /usr/local/bin/todoers
+sudo systemctl restart todoers
+```
+
+### Manual deployment (without the script)
+
+```bash
+cargo zigbuild --release --target arm-unknown-linux-gnueabihf   # or: cross build --release --target ...
+scp target/arm-unknown-linux-gnueabihf/release/todoers pi@<host>:~/todoers
+scp scripts/pi/install-service.sh pi@<host>:~/install-service.sh
+ssh -t pi@<host> 'REDIS_URL=redis://127.0.0.1:6379 REDIS_DB=0 bash ~/install-service.sh ~/todoers'
+```
+
+### Security notes
+
+- Prefer SSH keys over a password in `.env`. `sshpass -e` keeps the password out of the process argument list, but `.env` is still a plaintext secret — it is git-ignored; keep it that way.
+- Redis is unauthenticated in both environments: keep port 6379 on a trusted private network, bound to localhost on the Pi.
+- The service runs as a non-root user with `NoNewPrivileges=true`, `PrivateTmp=true` and `ProtectSystem=full`.
