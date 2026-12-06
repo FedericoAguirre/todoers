@@ -14,7 +14,7 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
 - **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries
 
-The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. Reports read the history with one `SCAN` pass (`COUNT 500`) plus pipelined `HGETALL` batches — never `KEYS` and never one round trip per hash — and compute every metric per request with no cache or index.
+The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. A day's TODOs are read with one `SCAN` pass (`COUNT 100`) plus pipelined `HGETALL` batches of 256, and Reports read the whole history with one `SCAN` pass (`COUNT 500`) plus the same pipelined batches — never `KEYS` and never one round trip per hash. For example, loading a 300-TODO day costs 5 network round trips (3 `SCAN` calls plus 2 batches) instead of 303. Reports compute every metric per request with no cache or index.
 
 ## Setup
 
@@ -105,6 +105,14 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
 ```
+
+The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read against Database 15:
+
+```bash
+cargo test redis_todo_repository -- --ignored --test-threads=1
+```
+
+`REDIS_TEST_URL` overrides the default `redis://127.0.0.1:6379`; the tests select Database 15 and never touch the development data in Database 1.
 
 Cross-compilation check for the Raspberry Pi target:
 

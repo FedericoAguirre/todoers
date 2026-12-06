@@ -34,3 +34,4 @@ B-21_pi_cross_compile_and_smoke,15,Big Pickle (opencode/big-pickle),2026-12-05 0
 006_import_todos,180,Big Pickle (opencode/big-pickle),2026-12-05 13:33:40,2026-12-05 13:40:46,,2026-12-05 14:02:49,2026-12-05 14:03:13,1,
 Specs writing,240,Muse (Whatsapp),2026-12-05 15:37:00,2026-12-05 16:02:00,,,,0,"Specs writing for 007 redis_docker, pipelines, ConnectionManager, and Export module. Requirements only, no code."
 007_redis_docker,60,Big Pickle (opencode/big-pickle),2026-12-05 18:35:47,2026-12-05 18:37:53,,,,0,
+008_HGETALL_pipeline,90,Big Pickle (opencode/big-pickle),2026-12-05 19:03:38,2026-12-05 19:07:43,,,,0,
