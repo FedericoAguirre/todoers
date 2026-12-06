@@ -66,11 +66,13 @@ fn render_form(report: &Report) -> String {
         })
         .collect::<String>();
     format!(
-        r##"<form method="get" action="/reports" class="report-form" hx-get="/reports" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true">
+        r##"<form method="get" action="/reports" class="report-form" hx-get="/reports" hx-target="#report-body" hx-swap="outerHTML" hx-push-url="true" hx-trigger="change delay:500ms, submit" hx-sync="this:replace">
   <label for="period">Period</label>
   <select id="period" name="period">{options}</select>
-  <input type="hidden" name="date" value="{date}">
+  <label for="report-date">Date</label>
+  <input type="date" id="report-date" name="date" value="{date}" aria-describedby="report-date-help">
   <button type="submit" class="button">View report</button>
+  <p id="report-date-help" class="hint">Pick any date inside the week, month, quarter or year you want to review; the report covers the whole period containing that date.</p>
 </form>"##,
         options = options,
         date = escape(&report.reference.format("%Y-%m-%d").to_string())
@@ -418,5 +420,33 @@ mod tests {
         let body = render_body(&sample_report());
         assert!(body.contains("class=\"report-metric report-metric-streak\""));
         assert!(body.contains("An empty or imperfect day breaks it"));
+    }
+
+    #[test]
+    fn form_exposes_a_labeled_date_picker_with_the_reference_value() {
+        let body = render_body(&sample_report());
+        assert!(body.contains("<label for=\"report-date\">Date</label>"));
+        assert!(body.contains(
+            "<input type=\"date\" id=\"report-date\" name=\"date\" value=\"2026-12-03\""
+        ));
+        assert!(body.contains("aria-describedby=\"report-date-help\""));
+        assert!(body.contains("<p id=\"report-date-help\" class=\"hint\">"));
+        assert!(!body.contains("type=\"hidden\" name=\"date\""));
+    }
+
+    #[test]
+    fn form_defaults_to_week_and_refreshes_on_change_or_submit() {
+        let body = render_body(&sample_report());
+        assert!(body.contains("<option value=\"week\" selected>Week</option>"));
+        assert!(body.contains("hx-trigger=\"change delay:500ms, submit\""));
+        assert!(body.contains("hx-sync=\"this:replace\""));
+        assert!(body.contains("hx-push-url=\"true\""));
+        assert!(body.contains("<button type=\"submit\" class=\"button\">View report</button>"));
+    }
+
+    #[test]
+    fn trend_download_link_carries_the_selected_period_and_date() {
+        let body = render_body(&sample_report());
+        assert!(body.contains("/reports/trend.svg?period=week&amp;date=2026-12-03"));
     }
 }
