@@ -79,22 +79,24 @@ pub fn render_main(
     <p class="selected-day"><time datetime="{date}">{date}</time> &middot;
       <span>{weekday_name}</span> <span class="weekday-value">(weekday {weekday})</span></p>
   </header>
-  <nav class="day-filter" aria-label="Choose which day's TODOs to show">
-    <form method="get" action="/day">
-      <label for="day-filter-date">Show TODOs for</label>
-      <input type="date" id="day-filter-date" name="date" value="{date}"
-        hx-get="/day" hx-trigger="change delay:500ms" hx-sync="this:replace" hx-include="this">
-      <button type="submit" class="button">View day</button>
-    </form>
-    <div class="day-nav">
-      <a href="/day/{previous_day}">&larr; Previous day</a>
-      <a href="/">Today</a>
-      <a href="/day/{next_day}">Next day &rarr;</a>
-    </div>
-  </nav>
+  <div class="day-toolbar">
+    {gadget}
+    <nav class="day-filter" aria-label="Choose which day's TODOs to show">
+      <form method="get" action="/day">
+        <label for="day-filter-date">Show TODOs for</label>
+        <input type="date" id="day-filter-date" name="date" value="{date}"
+          hx-get="/day" hx-trigger="change delay:500ms" hx-sync="this:replace" hx-include="this">
+        <button type="submit" class="button">View day</button>
+      </form>
+      <div class="day-nav">
+        <a href="/day/{previous_day}">&larr; Previous day</a>
+        <a href="/">Today</a>
+        <a href="/day/{next_day}">Next day &rarr;</a>
+      </div>
+    </nav>
+  </div>
   {notice}
   {message_markup}
-  {gadget}
   <form id="todo-form" class="todo-form" aria-label="TODOs for {date}">
     <ol id="todo-list" class="todo-list">{rows}</ol>
     <button type="button" id="add-row"
@@ -213,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_the_progress_gadget_above_the_todo_list() {
+    fn renders_the_progress_gadget_left_of_the_day_navigation() {
         let categories = vec!["Shopping".to_string()];
         let todos = vec![
             Todo::new("2026-11-26", "Buy supplies", 1, true, "Shopping").unwrap(),
@@ -221,9 +223,16 @@ mod tests {
         ];
         let body = render_main("2026-11-26", &todos, &categories, true, None);
 
+        // The gadget shares one toolbar row with the day navigation and comes
+        // first (left), so the TODO list starts higher up and fits without
+        // scrolling. It must still precede the list itself.
+        let toolbar = body.find("class=\"day-toolbar\"").unwrap();
         let gadget = body.find("id=\"progress-gadget\"").unwrap();
+        let nav = body.find("class=\"day-filter\"").unwrap();
         let list = body.find("id=\"todo-list\"").unwrap();
-        assert!(gadget < list);
+        assert!(toolbar < gadget);
+        assert!(gadget < nav);
+        assert!(nav < list);
         assert!(body.contains("aria-label=\"50 percent complete\""));
         assert!(body.contains("<dt>Total</dt>"));
         assert!(body.contains("<dd>2</dd>"));
