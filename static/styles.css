@@ -76,6 +76,26 @@ body {
 .day-nav { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 0.5rem; }
 .day-nav a { color: var(--color-accent); }
 
+/* Day toolbar: the progress gadget sits left of the day navigation in one
+   compact row, so the TODO list starts higher and fits without scrolling.
+   The gadget keeps its ids, aria-live body and OOB swap; only its size is
+   scoped down here. */
+.day-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center;
+  gap: 1rem 1.5rem; margin: 0 0 1.5rem;
+}
+.day-toolbar .progress-gadget { flex: 0 1 auto; margin: 0; }
+.day-toolbar .progress-gadget-body {
+  flex-wrap: nowrap; gap: 1rem; padding: 0.75rem 1rem;
+}
+.day-toolbar .progress-ring { width: 4.5rem; height: 4.5rem; }
+.day-toolbar .progress-percent { font-size: 1.3rem; }
+.day-toolbar .progress-percent-sign { font-size: 0.7rem; }
+.day-toolbar .progress-stats { flex-wrap: nowrap; gap: 1.25rem; }
+.day-toolbar .progress-stat dt { font-size: 0.65rem; letter-spacing: 0.06em; }
+.day-toolbar .progress-stat dd { font-size: 1.3rem; }
+.day-toolbar .day-filter { flex: 1 1 18rem; margin: 0; }
+
 .todo-form { background: var(--color-surface); border: 1px solid var(--color-border);
   border-radius: var(--radius); padding: 1rem; }
 .todo-list { list-style: none; margin: 0; padding: 0; }.todo-row {
@@ -159,7 +179,9 @@ body {
 /* Progress gadget: server-rendered figures and a completion ring. The accent
    color is the focal point; the figures stay neutral and Completed carries a
    check glyph so the states do not rely on color alone. The larger radius and
-   soft shadow are intentional: the gadget is the hero card on this page. */
+   soft shadow are intentional. On the Todos page the gadget lives in the
+   .day-toolbar row left of the day navigation; the scoped rules above scale
+   it down so the TODO list fits without scrolling. */
 .progress-gadget {
   margin: 0 0 1.5rem;
   background: var(--color-surface);
@@ -220,6 +242,20 @@ body {
   .progress-percent { font-size: 2rem; }
   .progress-stats { justify-content: space-between; gap: 1rem; }
   .progress-stat dd { font-size: 1.6rem; }
+  /* In the day toolbar the gadget stays a compact horizontal card even on
+     small screens; the navigation wraps to its own row below it. */
+  .day-toolbar { gap: 0.75rem; }
+  .day-toolbar .progress-gadget { flex: 1 1 100%; }
+  .day-toolbar .progress-gadget-body {
+    flex-direction: row; align-items: center; gap: 0.75rem; padding: 0.6rem 0.75rem;
+  }
+  .day-toolbar .progress-ring { width: 3.5rem; height: 3.5rem; }
+  .day-toolbar .progress-percent { font-size: 1.05rem; }
+  .day-toolbar .progress-percent-sign { font-size: 0.6rem; }
+  .day-toolbar .progress-stats { gap: 0.75rem; }
+  .day-toolbar .progress-stat dt { font-size: 0.6rem; letter-spacing: 0.03em; }
+  .day-toolbar .progress-stat dd { font-size: 1.15rem; }
+  .day-toolbar .day-filter { flex-basis: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) {
