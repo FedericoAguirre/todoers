@@ -120,7 +120,9 @@ pub fn render_main(
 }
 
 /// The "Clone day" control. It stays visible on empty days but is disabled and
-/// explains that there is nothing to clone.
+/// explains that there is nothing to clone. The wording names the selected day
+/// as the source explicitly, so it is clear that any past, current or planned
+/// day on screen can be cloned — not just today.
 fn clone_control(date: &str, default_target: &str, has_recorded: bool) -> String {
     let disabled = if has_recorded { "" } else { " disabled" };
     let unavailable = if has_recorded {
@@ -136,12 +138,13 @@ fn clone_control(date: &str, default_target: &str, has_recorded: bool) -> String
     <form id="clone-form" class="clone-form" method="post" action="/todos/clone"
       hx-post="/todos/clone" hx-target="#day-main" hx-swap="outerHTML">
       <input type="hidden" name="source" value="{date}">
-      <label for="clone-target">Copy this day's TODOs to</label>
+      <label for="clone-target">Copy the selected day's TODOs to</label>
       <input type="date" id="clone-target" name="target" value="{default_target}" required
         aria-describedby="clone-help clone-status"{disabled}>
       <button type="submit" class="button"{disabled}>Clone day</button>
-      <p id="clone-help" class="hint">Copies the description, priority and category.
-        Cloned TODOs always start not done, and running the clone twice creates two copies.</p>
+      <p id="clone-help" class="hint">The source is the selected day ({date}) &mdash; past, today or planned.
+        Copies keep the description, priority and category, always start not done,
+        and running the clone twice creates two copies.</p>
       <p id="clone-status" class="field-error" role="alert" aria-live="assertive"></p>
     </form>
     {unavailable}
@@ -255,10 +258,34 @@ mod tests {
             &[],
             &categories,
             false,
-            Some("Cloned 2 TODOs to 2026-12-01 (Tuesday)."),
+            Some("Cloned 2 TODOs from 2026-11-26 to 2026-12-01 (Tuesday)."),
         );
-        assert!(body.contains("Cloned 2 TODOs to 2026-12-01 (Tuesday)."));
+        assert!(body.contains("Cloned 2 TODOs from 2026-11-26 to 2026-12-01 (Tuesday)."));
         assert!(body.contains("<time datetime=\"2026-12-01\">2026-12-01</time>"));
         assert!(body.contains("Tuesday"));
+    }
+
+    #[test]
+    fn clone_form_sources_the_selected_day_not_today() {
+        // Regression for 014: the clone source must be the day on screen, so a
+        // past day or a planned future day can be cloned after navigating to it.
+        let categories = vec!["Shopping".to_string()];
+        let past = Todo::new("2026-11-26", "Past routine", 1, true, "Shopping").unwrap();
+        let past_body = render_main("2026-11-26", &[past], &categories, true, None);
+        assert!(past_body.contains("name=\"source\" value=\"2026-11-26\""));
+
+        let planned = Todo::new("2027-01-15", "Planned routine", 1, false, "Shopping").unwrap();
+        let planned_body = render_main("2027-01-15", &[planned], &categories, true, None);
+        assert!(planned_body.contains("name=\"source\" value=\"2027-01-15\""));
+    }
+
+    #[test]
+    fn clone_wording_names_the_selected_day_as_the_source() {
+        let categories = vec!["Shopping".to_string()];
+        let todo = Todo::new("2026-11-26", "Past routine", 1, false, "Shopping").unwrap();
+        let body = render_main("2026-11-26", &[todo], &categories, true, None);
+        assert!(body.contains("Copy the selected day's TODOs to"));
+        assert!(body.contains("The source is the selected day (2026-11-26)"));
+        assert!(body.contains("past, today or planned"));
     }
 }

@@ -100,8 +100,8 @@ pub async fn clone_day(State(state): State<AppState>, headers: HeaderMap, body: 
                 .unwrap_or_default();
             let noun = if outcome.cloned == 1 { "TODO" } else { "TODOs" };
             let message = format!(
-                "Cloned {} {} to {} ({}).",
-                outcome.cloned, noun, outcome.target, weekday
+                "Cloned {} {} from {} to {} ({}).",
+                outcome.cloned, noun, source, outcome.target, weekday
             );
             let main = day_view::render_main(
                 &outcome.target,
@@ -191,7 +191,7 @@ mod tests {
         let body = body_text(response).await;
         assert!(body.contains("id=\"day-main\""));
         assert!(body.contains("<time datetime=\"2026-12-01\">2026-12-01</time>"));
-        assert!(body.contains("Cloned 1 TODO to 2026-12-01 (Tuesday)."));
+        assert!(body.contains("Cloned 1 TODO from 2026-11-26 to 2026-12-01 (Tuesday)."));
         assert!(body.contains("hx-swap-oob=\"outerHTML\""));
         assert!(body.contains("href=\"/?date=2026-12-01\""));
     }
@@ -244,5 +244,95 @@ mod tests {
                 .unwrap(),
             "todoers_day=2026-12-01; Path=/; SameSite=Lax"
         );
+    }
+
+    /// Regression for 014: cloning a PAST day selected in the calendar must copy
+    /// that day's TODOs (not today's) and say so in the confirmation.
+    #[tokio::test]
+    async fn clone_handler_clones_a_past_day_selected_in_the_calendar() {
+        let today = chrono::Local::now().date_naive();
+        let source = (today - chrono::Duration::days(7))
+            .format("%Y-%m-%d")
+            .to_string();
+        let target = (today + chrono::Duration::days(3))
+            .format("%Y-%m-%d")
+            .to_string();
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new(&source, "Past routine", 1, true, "Work").unwrap())
+            .await
+            .unwrap();
+
+        let body = format!("source={source}&target={target}");
+        let response = clone_day(
+            State(state_with(todos.clone())),
+            htmx_headers(),
+            Bytes::from(body),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(text.contains(&format!("Cloned 1 TODO from {source} to {target}")));
+        assert!(text.contains(&format!("<time datetime=\"{target}\">{target}</time>")));
+
+        let copied = todos.list_for_date(&target).await;
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].todo, "Past routine");
+        assert!(!copied[0].is_done);
+        let untouched = todos.list_for_date(&source).await;
+        assert_eq!(untouched.len(), 1);
+        assert!(untouched[0].is_done);
+    }
+
+    /// Regression for 014: a PLANNED future day can be cloned the same way.
+    #[tokio::test]
+    async fn clone_handler_clones_a_planned_future_day() {
+        let today = chrono::Local::now().date_naive();
+        let source = (today + chrono::Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        let target = (today + chrono::Duration::days(20))
+            .format("%Y-%m-%d")
+            .to_string();
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new(&source, "Planned routine", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let body = format!("source={source}&target={target}");
+        let response = clone_day(
+            State(state_with(todos.clone())),
+            htmx_headers(),
+            Bytes::from(body),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(text.contains(&format!("Cloned 1 TODO from {source} to {target}")));
+        let copied = todos.list_for_date(&target).await;
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0].todo, "Planned routine");
+        assert!(!copied[0].is_done);
+    }
+
+    /// Regression for 014: the day page wires the clone form's hidden source to
+    /// the displayed day, so navigating to a past day clones that day.
+    #[tokio::test]
+    async fn day_page_clone_form_sources_the_displayed_past_day() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = day(State(state_with(todos)), Path("2026-11-26".to_string())).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let text = body_text(response).await;
+        assert!(text.contains("name=\"source\" value=\"2026-11-26\""));
+        assert!(text.contains("The source is the selected day (2026-11-26)"));
     }
 }
