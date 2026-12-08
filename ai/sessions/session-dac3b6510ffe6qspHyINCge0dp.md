@@ -38,7 +38,7 @@
 
 - `cargo fmt` — pass; `cargo clippy --all-targets` — no warnings; `cargo test` — **129 passed, 0 failed, 4 ignored** (5 new tests).
 - Live smoke against local Docker Redis (DB 1) with the rebuilt binary: `/day/2026-12-01` renders `source=2026-12-01` plus the new label/help; seeded empty planned day 2027-03-01, cloned to 2027-03-08 → "Cloned 1 TODO from 2027-03-01 to 2027-03-08 (Monday)."; target hash has recomputed `weekday=1`, `is_done=false`, copied description. All test keys deleted afterwards.
-- No new crates, no stylesheet/JS changes, no repository/service behavior change; Pi cross-compile is covered by CI on push (change is pure view/controller Rust + chrono already in the tree).
+- No new crates, no stylesheet/JS changes, no repository/service behavior change. Pi cross-compile verified by dispatching `release.yml` on the feature branch (run 47983566056): **armv6l and x86_64 both green** (the workflow runs on tags/dispatch, not on PRs). Only annotation: pre-existing Node.js 20 deprecation warning on `actions/checkout@v4` / `upload-artifact@v4`, unrelated to this change.
 
 ## Notes
 
