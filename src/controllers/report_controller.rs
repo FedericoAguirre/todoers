@@ -146,6 +146,9 @@ mod tests {
         async fn save(&self, todo: &Todo) -> Result<(), String> {
             self.inner.save(todo).await
         }
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            self.inner.save_many(todos).await
+        }
         async fn delete_for_date(&self, date: &str) -> Result<(), String> {
             self.inner.delete_for_date(date).await
         }
@@ -213,6 +216,9 @@ mod tests {
             vec![]
         }
         async fn save(&self, _todo: &Todo) -> Result<(), String> {
+            Ok(())
+        }
+        async fn save_many(&self, _todos: &[Todo]) -> Result<(), String> {
             Ok(())
         }
         async fn delete_for_date(&self, _date: &str) -> Result<(), String> {

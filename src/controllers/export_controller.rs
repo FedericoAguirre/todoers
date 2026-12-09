@@ -198,6 +198,9 @@ mod tests {
         async fn save(&self, _todo: &Todo) -> Result<(), String> {
             Ok(())
         }
+        async fn save_many(&self, _todos: &[Todo]) -> Result<(), String> {
+            Ok(())
+        }
         async fn delete_for_date(&self, _date: &str) -> Result<(), String> {
             Ok(())
         }

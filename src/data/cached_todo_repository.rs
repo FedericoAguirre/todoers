@@ -10,8 +10,8 @@ use crate::models::todo::Todo;
 /// the trend SVG and the CSV export (015-06 decision).
 ///
 /// Holds at most one `list_all()` result. Every successful write through the
-/// trait — `save`, `set_done`, `delete_for_date`, and every operation built
-/// on them (clone, import) — clears it, so a read after a write always sees
+/// trait — `save`, `save_many`, `set_done`, `delete_for_date`, and every
+/// operation built on them (clone, import) — clears it, so a read after a write always sees
 /// fresh data. There is no TTL: correctness comes from invalidation, and a
 /// failed write leaves the cache untouched because nothing changed. The app
 /// is single-user and single-process, so an in-process cache is sound.
@@ -47,6 +47,14 @@ impl TodoRepository for CachedTodoRepository {
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
         let result = self.inner.save(todo).await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
+    async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+        let result = self.inner.save_many(todos).await;
         if result.is_ok() {
             self.invalidate();
         }
@@ -125,6 +133,13 @@ mod tests {
             self.inner.save(todo).await
         }
 
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err("write failed".to_string());
+            }
+            self.inner.save_many(todos).await
+        }
+
         async fn delete_for_date(&self, date: &str) -> Result<(), String> {
             if self.fail_writes.load(Ordering::SeqCst) {
                 return Err("write failed".to_string());
@@ -199,6 +214,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn save_many_invalidates_so_the_next_list_all_re_reads() {
+        let inner = Arc::new(ScriptedRepo::default());
+        seed(&inner.inner).await;
+        let repository = cached(inner.clone());
+
+        repository.list_all().await.unwrap();
+        repository
+            .save_many(&[Todo::new("2026-12-03", "Bulk", 2, false, "").unwrap()])
+            .await
+            .unwrap();
+        let fresh = repository.list_all().await.unwrap();
+
+        assert_eq!(fresh.len(), 2);
+        assert_eq!(inner.list_all_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn set_done_invalidates_so_the_next_list_all_re_reads() {
         let inner = Arc::new(ScriptedRepo::default());
         seed(&inner.inner).await;
@@ -243,6 +275,12 @@ mod tests {
         );
         assert!(repository.set_done("2026-12-03", 1, true).await.is_err());
         assert!(repository.delete_for_date("2026-12-03").await.is_err());
+        assert!(
+            repository
+                .save_many(&[Todo::new("2026-12-03", "Bulk", 2, false, "").unwrap()])
+                .await
+                .is_err()
+        );
         let still_cached = repository.list_all().await.unwrap();
 
         assert_eq!(still_cached.len(), 1);
