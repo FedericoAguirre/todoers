@@ -22,6 +22,8 @@ impl RedisTodoRepository {
         Self { connection }
     }
 
+    /// Single-hash read kept for `get` (015-02: edit handlers no longer call it).
+    #[allow(dead_code)]
     async fn fields_for(&self, key: &str) -> Vec<(String, String)> {
         let mut connection = self.connection.clone();
         redis::cmd("HGETALL")
