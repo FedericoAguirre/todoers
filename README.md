@@ -110,6 +110,8 @@ cargo test
 cargo build --release
 ```
 
+The release profile (`[profile.release]` in `Cargo.toml`) enables link-time optimisation, a single codegen unit and stripped symbols, so the deployed binary is smaller and marginally faster on the Pi; the trade-off is longer release builds, including the CI cross-compile. Panic behaviour stays the default `unwind`.
+
 The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read, the `ConnectionManager` reconnect and the database selection against Database 15:
 
 ```bash
