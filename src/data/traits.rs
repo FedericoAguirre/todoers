@@ -13,6 +13,9 @@ pub trait TodoRepository: Send + Sync {
     async fn delete_for_date(&self, date: &str) -> Result<(), String>;
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String>;
     async fn allocate_added_priority(&self, date: &str) -> u32;
+    /// Kept for tests and future callers (015-01): day renders derive the
+    /// recorded state from the TODOs they already loaded instead of calling it.
+    #[allow(dead_code)]
     async fn has_recorded(&self, date: &str) -> bool;
 
     /// Read every recorded TODO in the store.
