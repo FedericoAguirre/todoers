@@ -43,6 +43,14 @@ impl TodoRepository for MemoryTodoRepository {
         Ok(())
     }
 
+    /// Loops over `save` so tests behave identically to the one-by-one path.
+    async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+        for todo in todos {
+            self.save(todo).await?;
+        }
+        Ok(())
+    }
+
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
         self.rows
             .lock()
@@ -149,6 +157,30 @@ mod tests {
             repository.remove("errands").await,
             Err("category not found".to_string())
         );
+    }
+
+    /// 015-05: the bulk write stores every TODO; an empty slice is a no-op.
+    #[tokio::test]
+    async fn save_many_stores_every_todo_and_an_empty_slice_is_a_noop() {
+        let repository = MemoryTodoRepository::default();
+        repository.save_many(&[]).await.unwrap();
+        assert!(repository.list_all().await.unwrap().is_empty());
+
+        let todos: Vec<Todo> = (1..=3)
+            .map(|priority| {
+                Todo::new(
+                    "2026-12-01",
+                    &format!("Task {priority}"),
+                    priority,
+                    priority % 2 == 0,
+                    "Work",
+                )
+                .unwrap()
+            })
+            .collect();
+        repository.save_many(&todos).await.unwrap();
+
+        assert_eq!(repository.list_for_date("2026-12-01").await, todos);
     }
 
     #[tokio::test]

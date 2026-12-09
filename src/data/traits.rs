@@ -12,6 +12,13 @@ pub trait TodoRepository: Send + Sync {
     async fn get(&self, date: &str, priority: u32) -> Option<Todo>;
     async fn list_for_date(&self, date: &str) -> Vec<Todo>;
     async fn save(&self, todo: &Todo) -> Result<(), String>;
+    /// Write many TODOs in as few round trips as possible (015-05).
+    ///
+    /// An empty slice is a no-op. On the first failing batch the method
+    /// returns `Err`; a pipeline is not atomic, so a failed batch may have
+    /// written part of its keys. Callers keep their abort-on-first-error
+    /// behaviour and must not assume the batch was all-or-nothing.
+    async fn save_many(&self, todos: &[Todo]) -> Result<(), String>;
     /// Remove every recorded TODO for one date. Other dates are untouched.
     async fn delete_for_date(&self, date: &str) -> Result<(), String>;
     async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String>;

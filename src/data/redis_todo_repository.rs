@@ -120,6 +120,32 @@ impl TodoRepository for RedisTodoRepository {
             .map_err(|error| format!("failed to save TODO: {error}"))
     }
 
+    /// Bulk write: one pipelined `HSET` round trip per batch of at most
+    /// `FETCH_BATCH` TODOs, mirroring the pipelined reads (015-05).
+    ///
+    /// A pipeline is not atomic: a failed batch may have written part of its
+    /// keys before the error surfaced. The error propagates so callers keep
+    /// their abort-on-first-error behaviour.
+    async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+        if todos.is_empty() {
+            return Ok(());
+        }
+        let mut connection = self.connection.clone();
+        for chunk in todos.chunks(FETCH_BATCH) {
+            let mut pipe = redis::pipe();
+            for todo in chunk {
+                pipe.cmd("HSET").arg(todo.key());
+                for (field, value) in todo.to_fields() {
+                    pipe.arg(field).arg(value);
+                }
+            }
+            pipe.query_async::<()>(&mut connection)
+                .await
+                .map_err(|error| format!("failed to save TODOs: {error}"))?;
+        }
+        Ok(())
+    }
+
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
         let compact = date.replace('-', "");
         let pattern = format!("todo:{compact}:priority:*");
@@ -510,5 +536,55 @@ mod tests {
         assert_eq!(pipelined, sequential);
 
         repository.delete_for_date(date).await.unwrap();
+    }
+
+    /// 015-05: a bulk write of 257 TODOs crosses the 256 pipeline boundary and
+    /// stores exactly what the one-by-one path stores, field for field.
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_save_many_matches_the_one_by_one_path_across_batch_boundaries() {
+        let repository = live_repository().await;
+        let date = "2099-01-04";
+        repository.delete_for_date(date).await.unwrap();
+
+        let todos: Vec<Todo> = (1..=FETCH_BATCH as u32 + 1)
+            .map(|priority| {
+                Todo::new(
+                    date,
+                    &format!("Task {priority}"),
+                    priority,
+                    priority % 2 == 0,
+                    "Work",
+                )
+                .unwrap()
+            })
+            .collect();
+
+        for todo in &todos {
+            repository.save(todo).await.unwrap();
+        }
+        let one_by_one = repository.list_for_date(date).await;
+
+        repository.delete_for_date(date).await.unwrap();
+        repository.save_many(&todos).await.unwrap();
+        let bulk = repository.list_for_date(date).await;
+
+        assert_eq!(bulk.len(), FETCH_BATCH + 1);
+        assert_eq!(bulk, one_by_one);
+
+        repository.delete_for_date(date).await.unwrap();
+    }
+
+    /// 015-05: an empty slice is a no-op that stores nothing.
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_save_many_with_an_empty_slice_is_a_noop() {
+        let repository = live_repository().await;
+        let date = "2099-01-05";
+        repository.delete_for_date(date).await.unwrap();
+
+        repository.save_many(&[]).await.unwrap();
+
+        assert!(repository.list_for_date(date).await.is_empty());
     }
 }

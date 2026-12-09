@@ -79,7 +79,7 @@ pub async fn clone_day(
         .max()
         .unwrap_or(0);
 
-    let mut cloned = 0;
+    let mut copies = Vec::with_capacity(source_todos.len());
     for source_todo in source_todos {
         let priority = if target_has_todos {
             highest_target_priority += 1;
@@ -95,12 +95,17 @@ pub async fn clone_day(
             &source_todo.category,
         )
         .map_err(|_| CloneError::InvalidDate)?;
-        repository.save(&copy).await.map_err(CloneError::Storage)?;
-        cloned += 1;
+        copies.push(copy);
     }
+    // One bulk write for the whole clone (015-05); a storage failure aborts
+    // the operation exactly as the one-by-one path did.
+    repository
+        .save_many(&copies)
+        .await
+        .map_err(CloneError::Storage)?;
 
     Ok(CloneOutcome {
-        cloned,
+        cloned: copies.len(),
         target: target.to_string(),
     })
 }
@@ -111,11 +116,100 @@ fn valid_date(date: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::data::error::RepositoryError;
     use crate::data::memory_repository::MemoryTodoRepository;
 
     async fn seed(repository: &MemoryTodoRepository, todo: Todo) {
         repository.save(&todo).await.unwrap();
+    }
+
+    /// Counts bulk vs single writes so tests can prove clone uses one
+    /// `save_many` call for the whole operation (015-05).
+    #[derive(Clone, Default)]
+    struct CountingTodoRepository {
+        inner: MemoryTodoRepository,
+        save_calls: Arc<AtomicUsize>,
+        save_many_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl TodoRepository for CountingTodoRepository {
+        async fn get(&self, date: &str, priority: u32) -> Option<Todo> {
+            self.inner.get(date, priority).await
+        }
+
+        async fn list_for_date(&self, date: &str) -> Vec<Todo> {
+            self.inner.list_for_date(date).await
+        }
+
+        async fn save(&self, todo: &Todo) -> Result<(), String> {
+            self.save_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.save(todo).await
+        }
+
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            self.save_many_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.save_many(todos).await
+        }
+
+        async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+            self.inner.delete_for_date(date).await
+        }
+
+        async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
+            self.inner.set_done(date, priority, done).await
+        }
+
+        async fn allocate_added_priority(&self, date: &str) -> u32 {
+            self.inner.allocate_added_priority(date).await
+        }
+
+        async fn has_recorded(&self, date: &str) -> bool {
+            self.inner.has_recorded(date).await
+        }
+
+        async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+            self.inner.list_all().await
+        }
+    }
+
+    /// 015-05: cloning a full 6-TODO day issues a single bulk write.
+    #[tokio::test]
+    async fn clone_writes_all_copies_in_one_bulk_call() {
+        let counting = CountingTodoRepository::default();
+        for priority in 1..=6 {
+            seed(
+                &counting.inner,
+                Todo::new(
+                    "2026-11-26",
+                    &format!("Task {priority}"),
+                    priority,
+                    true,
+                    "Work",
+                )
+                .unwrap(),
+            )
+            .await;
+        }
+
+        let outcome = clone_day(&counting, "2026-11-26", "2026-12-01")
+            .await
+            .unwrap();
+
+        assert_eq!(outcome.cloned, 6);
+        assert_eq!(counting.save_many_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.save_calls.load(Ordering::SeqCst), 0);
+        let target = counting.inner.list_for_date("2026-12-01").await;
+        assert_eq!(target.len(), 6);
+        assert!(target.iter().all(|todo| !todo.is_done));
+        assert_eq!(
+            target.iter().map(|todo| todo.priority).collect::<Vec<_>>(),
+            vec![1, 2, 3, 4, 5, 6]
+        );
     }
 
     #[test]

@@ -166,6 +166,10 @@ mod tests {
             self.inner.save(todo).await
         }
 
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            self.inner.save_many(todos).await
+        }
+
         async fn delete_for_date(&self, date: &str) -> Result<(), String> {
             self.inner.delete_for_date(date).await
         }
