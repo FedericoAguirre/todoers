@@ -12,6 +12,7 @@ use axum::{
     extract::DefaultBodyLimit,
     routing::{delete, get, patch, post},
 };
+use tower_http::compression::CompressionLayer;
 
 use crate::data::{
     AppState, redis_category_repository::RedisCategoryRepository, redis_client,
@@ -80,6 +81,8 @@ fn app_router(state: AppState) -> Router {
             delete(controllers::category_controller::remove),
         )
         .route("/static/{*path}", get(views::layout::asset))
+        // Compress responses when the client accepts an encoding (015-07).
+        .layer(CompressionLayer::new())
         .with_state(state)
 }
 
@@ -157,6 +160,92 @@ mod tests {
             .parse()
             .unwrap();
         (status, head.to_string(), body.to_string())
+    }
+
+    /// Minimal HTTP/1.0 GET returning raw bytes. HTTP/1.0 avoids chunked
+    /// framing, so a compressed body can be read verbatim until close.
+    async fn get_bytes(
+        address: &str,
+        path: &str,
+        accept_encoding: Option<&str>,
+    ) -> (u16, String, Vec<u8>) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let encoding = accept_encoding
+            .map(|value| format!("Accept-Encoding: {value}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "GET {path} HTTP/1.0\r\nHost: {address}\r\n{encoding}Connection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        let split = response
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap();
+        let head = String::from_utf8(response[..split].to_vec()).unwrap();
+        let body = response[split + 4..].to_vec();
+        let status = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, head, body)
+    }
+
+    /// 015-07: with `Accept-Encoding: gzip` the page arrives compressed and
+    /// decodes to exactly the HTML served without the header.
+    #[tokio::test]
+    async fn gzip_request_gets_a_body_that_decodes_to_the_same_html() {
+        use std::io::Read;
+
+        let address = spawn_app().await;
+
+        let (status, headers, plain) = get_bytes(&address, "/", None).await;
+        assert_eq!(status, 200);
+        assert!(!headers.to_lowercase().contains("content-encoding"));
+
+        let (status, headers, compressed) = get_bytes(&address, "/", Some("gzip")).await;
+        assert_eq!(status, 200);
+        assert!(headers.to_lowercase().contains("content-encoding: gzip"));
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&compressed[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, String::from_utf8(plain).unwrap());
+        assert!(decoded.contains("Daily TODOs"));
+    }
+
+    /// 015-07: the trend SVG compresses too, keeping every existing header.
+    #[tokio::test]
+    async fn trend_svg_compresses_without_losing_its_headers() {
+        use std::io::Read;
+
+        let address = spawn_app().await;
+        let (status, headers, compressed) = get_bytes(
+            &address,
+            "/reports/trend.svg?period=week&date=2026-12-01",
+            Some("gzip"),
+        )
+        .await;
+
+        assert_eq!(status, 200);
+        let lower = headers.to_lowercase();
+        assert!(lower.contains("content-encoding: gzip"));
+        assert!(lower.contains("content-type: image/svg+xml; charset=utf-8"));
+        assert!(lower.contains("content-disposition: attachment"));
+        assert!(lower.contains("cache-control: no-store"));
+        assert!(lower.contains("x-content-type-options: nosniff"));
+        assert!(lower.contains("content-security-policy: default-src 'none'"));
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(&compressed[..])
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert!(decoded.contains("<svg"));
     }
 
     #[tokio::test]

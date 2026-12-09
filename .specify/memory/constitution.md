@@ -85,4 +85,25 @@ Versioning follows Semantic Versioning: MAJOR for removal or redefinition of a
 principle, MINOR for a new principle or materially expanded guidance, and PATCH for
 clarifications and non-semantic refinements.
 
-**Version**: 1.0.0 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-11-28
+**Version**: 1.0.1 | **Ratified**: 2026-11-28 | **Last Amended**: 2026-12-08
+
+## Amendment History
+
+### 1.0.1 (2026-12-08) — PATCH
+
+- **Before:** Principle II (Justified Rust Dependencies) required a written
+  justification for every new crate; no crate was pre-approved.
+- **After:** `tower-http` is approved **for HTTP response compression only**
+  (`CompressionLayer`, features `compression-gzip`/`compression-deflate`/
+  `compression-br`). Rationale: the standard library has no HTTP compression,
+  Axum 0.8 bundles no compression layer, and no existing dependency compresses
+  HTTP bodies; `tower-http` is the standard Tower/Axum middleware crate,
+  maintained alongside Axum, pure Rust with no native build step, so the armv6l
+  cross-compile is unaffected. `compression-zstd` stays excluded (native
+  dependency). Full justification:
+  `ai/features/015_performance/015-07-http-compression-tower-http.md`.
+- **Scope:** no principle is redefined or removed; Principle II's justification
+  requirement stays in force for every future crate. This is a clarification
+  recording an approved justification, hence PATCH.
+- **Migration plan for work in progress:** none needed — the dependency is
+  additive (one router layer); existing branches are unaffected.

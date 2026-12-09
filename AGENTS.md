@@ -34,7 +34,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 
 - **Navigation:** one shared layout partial with the menu (`Todos`, `Categories`, `Reports`, `Import`, `Export`), rendered on every page, active entry highlighted. `Todos` is first and is the default landing page.
 
-- **New crates must be fully justified.** Prefer the standard library and what is already in the project. A new dependency needs a one-line reason recorded in the PR (what it does, why nothing in the tree already does it).
+- **New crates must be fully justified.** Prefer the standard library and what is already in the project. A new dependency needs a one-line reason recorded in the PR (what it does, why nothing in the tree already does it). **Approved:** `tower-http` (015-07) — HTTP response compression via `CompressionLayer` (gzip/deflate/br, pure Rust); nothing else in the tree compresses HTTP responses. Justification recorded in `ai/features/015_performance/015-07-http-compression-tower-http.md`; constitution PATCH 1.0.1.
 
 - **Every new feature ships with its own accessible form** in the app. No feature without a UI form; no hidden-only API behavior.
 

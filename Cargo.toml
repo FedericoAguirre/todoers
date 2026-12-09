@@ -11,3 +11,14 @@ tokio = { version = "1", features = ["full"] }
 redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 chrono = "0.4"
 async-trait = "0.1"
+# Response compression (015-07): `CompressionLayer` is the standard Axum
+# middleware; nothing else in the tree compresses HTTP responses. Pure Rust
+# codecs only (gzip/deflate/br) — no native build step, so the armv6l
+# cross-compile is unaffected. `compression-zstd` is deliberately not enabled.
+tower-http = { version = "0.7", features = ["compression-gzip", "compression-deflate", "compression-br"] }
+
+[dev-dependencies]
+# Test-only gzip decoder (015-07): already in the build graph via tower-http;
+# declared directly so tests can prove compressed bodies decode to the same
+# HTML. Adds no new code to the dependency tree.
+flate2 = "1"
