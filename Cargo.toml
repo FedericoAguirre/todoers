@@ -11,3 +11,11 @@ tokio = { version = "1", features = ["full"] }
 redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 chrono = "0.4"
 async-trait = "0.1"
+
+# Smaller, slightly faster release artifact for the Raspberry Pi (015-04).
+# Trades longer release builds (including the CI cross-compile) for runtime;
+# panic behaviour stays the default `unwind`.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
