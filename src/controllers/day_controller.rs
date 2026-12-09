@@ -28,7 +28,7 @@ pub async fn root(State(state): State<AppState>, RawQuery(query): RawQuery) -> R
 async fn render_day(state: &AppState, date: &str) -> Response {
     let todos = state.todos.list_for_date(date).await;
     let categories = state.categories.list().await;
-    let has_recorded = state.todos.has_recorded(date).await;
+    let has_recorded = todos.iter().any(|todo| todo.has_description());
     let mut response =
         day_view::render(date, &todos, &categories, has_recorded, None).into_response();
     super::remember_day(&mut response, date);
@@ -94,7 +94,7 @@ pub async fn clone_day(State(state): State<AppState>, headers: HeaderMap, body: 
             }
             let todos = state.todos.list_for_date(&outcome.target).await;
             let categories = state.categories.list().await;
-            let has_recorded = state.todos.has_recorded(&outcome.target).await;
+            let has_recorded = todos.iter().any(|todo| todo.has_description());
             let weekday = NaiveDate::parse_from_str(&outcome.target, "%Y-%m-%d")
                 .map(|date| date.format("%A").to_string())
                 .unwrap_or_default();
@@ -139,8 +139,10 @@ pub async fn clone_day(State(state): State<AppState>, headers: HeaderMap, body: 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::data::error::RepositoryError;
     use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
     use crate::data::traits::TodoRepository;
     use crate::models::todo::Todo;
@@ -148,6 +150,58 @@ mod tests {
     fn state_with(todos: Arc<MemoryTodoRepository>) -> AppState {
         AppState {
             todos,
+            categories: Arc::new(MemoryCategoryRepository::default()),
+        }
+    }
+
+    /// Counts day reads so tests can prove a render loads the day only once.
+    #[derive(Clone, Default)]
+    struct CountingTodoRepository {
+        inner: MemoryTodoRepository,
+        list_calls: Arc<AtomicUsize>,
+        has_recorded_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl TodoRepository for CountingTodoRepository {
+        async fn get(&self, date: &str, priority: u32) -> Option<Todo> {
+            self.inner.get(date, priority).await
+        }
+
+        async fn list_for_date(&self, date: &str) -> Vec<Todo> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.list_for_date(date).await
+        }
+
+        async fn save(&self, todo: &Todo) -> Result<(), String> {
+            self.inner.save(todo).await
+        }
+
+        async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+            self.inner.delete_for_date(date).await
+        }
+
+        async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
+            self.inner.set_done(date, priority, done).await
+        }
+
+        async fn allocate_added_priority(&self, date: &str) -> u32 {
+            self.inner.allocate_added_priority(date).await
+        }
+
+        async fn has_recorded(&self, date: &str) -> bool {
+            self.has_recorded_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.has_recorded(date).await
+        }
+
+        async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+            self.inner.list_all().await
+        }
+    }
+
+    fn counting_state(todos: CountingTodoRepository) -> AppState {
+        AppState {
+            todos: Arc::new(todos),
             categories: Arc::new(MemoryCategoryRepository::default()),
         }
     }
@@ -334,5 +388,90 @@ mod tests {
         let text = body_text(response).await;
         assert!(text.contains("name=\"source\" value=\"2026-11-26\""));
         assert!(text.contains("The source is the selected day (2026-11-26)"));
+    }
+
+    /// 015-01: a day render must read the day exactly once and derive
+    /// `has_recorded` from the loaded TODOs instead of a second repository call.
+    #[tokio::test]
+    async fn day_render_reads_the_day_exactly_once() {
+        let counting = CountingTodoRepository::default();
+        counting
+            .inner
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = day(
+            State(counting_state(counting.clone())),
+            Path("2026-11-26".to_string()),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(counting.list_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.has_recorded_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// 015-01: the clone re-render likewise derives `has_recorded` from the
+    /// target day's TODOs it already loaded, with no `has_recorded` call.
+    #[tokio::test]
+    async fn clone_render_does_not_call_has_recorded() {
+        let counting = CountingTodoRepository::default();
+        counting
+            .inner
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = clone_day(
+            State(counting_state(counting.clone())),
+            htmx_headers(),
+            Bytes::from_static(b"source=2026-11-26&target=2026-12-01"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(counting.has_recorded_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// 015-01: a loaded TODO with a description makes the day recorded —
+    /// no record notice and an enabled clone control.
+    #[tokio::test]
+    async fn day_with_a_description_is_recorded() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = day(State(state_with(todos)), Path("2026-11-26".to_string())).await;
+
+        let text = body_text(response).await;
+        assert!(!text.contains("Add a description to record at least one TODO"));
+        assert!(!text.contains("There are no TODOs to clone for this day."));
+        assert!(text.contains("<button type=\"submit\" class=\"button\">Clone day</button>"));
+    }
+
+    /// 015-01: an empty day or a day with only blank rows is not recorded —
+    /// the record notice shows and the clone control stays disabled.
+    #[tokio::test]
+    async fn empty_and_blank_only_days_are_not_recorded() {
+        let empty = Arc::new(MemoryTodoRepository::default());
+        let response = day(State(state_with(empty)), Path("2026-11-26".to_string())).await;
+        let text = body_text(response).await;
+        assert!(text.contains("Add a description to record at least one TODO"));
+        assert!(text.contains("There are no TODOs to clone for this day."));
+        assert!(text.contains("disabled>Clone day</button>"));
+
+        let blank = Arc::new(MemoryTodoRepository::default());
+        blank
+            .save(&Todo::new("2026-11-26", "   ", 1, false, "").unwrap())
+            .await
+            .unwrap();
+        let response = day(State(state_with(blank)), Path("2026-11-26".to_string())).await;
+        let text = body_text(response).await;
+        assert!(text.contains("Add a description to record at least one TODO"));
+        assert!(text.contains("There are no TODOs to clone for this day."));
+        assert!(text.contains("disabled>Clone day</button>"));
     }
 }
