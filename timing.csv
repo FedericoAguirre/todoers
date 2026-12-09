@@ -42,3 +42,11 @@ Specs writing,240,Muse (Whatsapp),2026-12-05 15:37:00,2026-12-05 16:02:00,,,,0,"
 012_raspberry_deploy,360,Qwen4 Max (opencode-go/qwen4-max),2026-12-06 17:09:03,2026-12-06 17:14:39,1,2026-12-06 17:22:20,2026-12-06 17:30:43,2,"Incomplete spec: 012_raspberry_deploy did not cover downloading the CI-built binary from the GitHub Actions release workflow (only a manual artifact download was documented). Fix adds --from-ci/--run-id to scripts/deploy.sh: gh run download of todoers-armv6l from the latest successful release.yml run (or a pinned run), 32-bit ARM verification, no local build; README and AGENTS.md updated. shellcheck clean; dry-run and no-run error paths verified. End-to-end CI verification (fix 2): dispatched release.yml run 47716362633 (both targets green). Live --from-ci test exposed a bug: gh run download refuses to overwrite an existing binary; fixed by extracting to a mktemp staging dir and mv -f into place (failed downloads leave the previous binary intact). Re-test: real download + ARM check passed, transfer isolated to a black-hole test env; SHA-256 of the deployed-path binary matches a direct artifact download. Production Pi untouched."
 013_gadget_relocation,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-06 18:43:40,2026-12-06 18:49:44,,,,0,
 014_clone_selected_day,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-07 21:56:18,2026-12-07 21:58:32,,,,0,
+015_01_double_day_load,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:03:06,2026-12-08 23:07:14,,,,0,
+015_02_single_read_edit_handlers,150,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:07:20,2026-12-08 23:10:18,,,,0,
+015_03_static_assets_cache,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:10:23,2026-12-08 23:11:33,,,,0,
+015_04_release_profile_tuning,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:11:38,2026-12-08 23:13:32,,,,0,
+015_05_pipelined_bulk_saves,180,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:13:53,2026-12-08 23:17:25,,,,0,
+015_06_reports_cache,210,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:17:30,2026-12-08 23:22:07,,,,0,
+015_07_http_compression,150,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:22:12,2026-12-08 23:25:52,,,,0,
+015_08_category_sismember,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:25:56,2026-12-08 23:27:58,,,,0,

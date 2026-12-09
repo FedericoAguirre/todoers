@@ -175,13 +175,15 @@ async fn import_one(
                 errors.push(format!("{date}: {error}"));
                 break;
             }
-            for todo in day_todos {
-                if let Err(error) = todos.save(todo).await {
-                    errors.push(format!("{date}: {error}"));
-                    break 'dates;
-                }
-                imported_todos += 1;
+            // One bulk write per date (015-05). A failed batch aborts the
+            // whole import; the pipeline is not atomic, so the failing date
+            // may hold part of its keys and only fully written dates are
+            // counted below.
+            if let Err(error) = todos.save_many(day_todos).await {
+                errors.push(format!("{date}: {error}"));
+                break 'dates;
             }
+            imported_todos += day_todos.len();
             days += 1;
         }
     }
@@ -424,9 +426,63 @@ fn parse_checkbox(rest: &str) -> Result<(bool, &str), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
+    use crate::data::error::RepositoryError;
     use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
     use crate::data::traits::TodoRepository;
+
+    /// Counts bulk vs single writes so tests can prove an imported date is
+    /// written with one `save_many` call (015-05).
+    #[derive(Clone, Default)]
+    struct CountingTodoRepository {
+        inner: MemoryTodoRepository,
+        save_calls: Arc<AtomicUsize>,
+        save_many_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl TodoRepository for CountingTodoRepository {
+        async fn get(&self, date: &str, priority: u32) -> Option<Todo> {
+            self.inner.get(date, priority).await
+        }
+
+        async fn list_for_date(&self, date: &str) -> Vec<Todo> {
+            self.inner.list_for_date(date).await
+        }
+
+        async fn save(&self, todo: &Todo) -> Result<(), String> {
+            self.save_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.save(todo).await
+        }
+
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            self.save_many_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.save_many(todos).await
+        }
+
+        async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+            self.inner.delete_for_date(date).await
+        }
+
+        async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
+            self.inner.set_done(date, priority, done).await
+        }
+
+        async fn allocate_added_priority(&self, date: &str) -> u32 {
+            self.inner.allocate_added_priority(date).await
+        }
+
+        async fn has_recorded(&self, date: &str) -> bool {
+            self.inner.has_recorded(date).await
+        }
+
+        async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+            self.inner.list_all().await
+        }
+    }
 
     const SAMPLE: &str = "\
 # TODOS 202507
@@ -616,6 +672,23 @@ mod tests {
         assert_eq!(summary.days_imported(), 0);
         assert!(todos.list_for_date("2025-07-01").await.is_empty());
         assert!(!categories.contains("Nueva").await);
+    }
+
+    /// 015-05: a multi-TODO date is written with one bulk call, not one
+    /// `save` per TODO.
+    #[tokio::test]
+    async fn a_multi_todo_date_is_written_with_one_bulk_call() {
+        let counting = CountingTodoRepository::default();
+        let categories = MemoryCategoryRepository::default();
+
+        let summary = import_files(&counting, &categories, &[file("july.md", SAMPLE)])
+            .await
+            .unwrap();
+
+        assert_eq!(summary.todos_imported(), 6);
+        assert_eq!(counting.save_many_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.save_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(counting.inner.list_for_date("2025-07-01").await.len(), 6);
     }
 
     #[tokio::test]

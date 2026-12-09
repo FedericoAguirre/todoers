@@ -14,7 +14,7 @@ Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the 
 - **Other crates**: `chrono` (dates and Monday-based weekdays), `async-trait` (repository trait objects)
 - **Deployment target**: Raspberry Pi 2 Model B (32-bit Raspbian Bullseye, armv6l); CI cross-compiles armv6l and x86_64 release binaries, and `scripts/deploy.sh` automates the service deployment (see [Raspberry Pi / Service Deployment](#raspberry-pi--service-deployment))
 
-The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. A day's TODOs are read with one `SCAN` pass (`COUNT 100`) plus pipelined `HGETALL` batches of 256, and Reports read the whole history with one `SCAN` pass (`COUNT 500`) plus the same pipelined batches — never `KEYS` and never one round trip per hash. For example, loading a 300-TODO day costs 5 network round trips (3 `SCAN` calls plus 2 batches) instead of 303. Reports compute every metric per request with no cache or index. Category membership checks ask Redis directly with `SISMEMBER` (O(1) for the stored spelling), falling back to a case-insensitive scan so variant spellings keep matching.
+The data layer is the only place that talks to Redis; controllers and views never issue Redis commands. All styles live in one stylesheet, and all JavaScript lives in reusable ES modules. A day's TODOs are read with one `SCAN` pass (`COUNT 100`) plus pipelined `HGETALL` batches of 256, and Reports read the whole history with one `SCAN` pass (`COUNT 500`) plus the same pipelined batches — never `KEYS` and never one round trip per hash. For example, loading a 300-TODO day costs 5 network round trips (3 `SCAN` calls plus 2 batches) instead of 303. Bulk writes pipeline too: clone and import write through `save_many`, one pipelined `HSET` round trip per batch of 256 TODOs instead of one round trip per TODO. Reports compute every metric per request with no index; the full-history read is shared by the reports page, the trend chart and the CSV export through an in-process cache that is invalidated on every successful TODO write (no TTL). Vendored assets are embedded in the binary, served zero-copy, and cached by the browser with `Cache-Control: public, max-age=31536000, immutable` (a deploy swaps them atomically with the HTML). HTTP responses are compressed (gzip, deflate or brotli) when the client's `Accept-Encoding` offers them, via `tower-http`'s `CompressionLayer`; clients that send no such header receive the response unchanged. Category membership checks ask Redis directly with `SISMEMBER` (O(1) for the stored spelling), falling back to a case-insensitive scan so variant spellings keep matching.
 
 ## Setup
 
@@ -109,6 +109,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
 ```
+
+The release profile (`[profile.release]` in `Cargo.toml`) enables link-time optimisation, a single codegen unit and stripped symbols, so the deployed binary is smaller and marginally faster on the Pi; the trade-off is longer release builds, including the CI cross-compile. Panic behaviour stays the default `unwind`.
 
 The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read, the `ConnectionManager` reconnect and the database selection against Database 15:
 
