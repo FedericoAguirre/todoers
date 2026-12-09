@@ -14,7 +14,8 @@ use axum::{
 };
 
 use crate::data::{
-    AppState, redis_category_repository::RedisCategoryRepository, redis_client,
+    AppState, cached_todo_repository::CachedTodoRepository,
+    redis_category_repository::RedisCategoryRepository, redis_client,
     redis_todo_repository::RedisTodoRepository,
 };
 
@@ -96,8 +97,13 @@ async fn main() {
         .await
         .expect("failed to seed category catalog");
 
+    // Reports, the trend SVG and the CSV export share one cached history
+    // read; every successful TODO write invalidates it (015-06).
+    let todos = Arc::new(CachedTodoRepository::new(Arc::new(
+        RedisTodoRepository::new(connection.clone()),
+    )));
     let state = AppState {
-        todos: Arc::new(RedisTodoRepository::new(connection.clone())),
+        todos,
         categories: Arc::new(categories),
     };
 
