@@ -111,8 +111,10 @@ fn unavailable(current_location: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::data::cached_todo_repository::CachedTodoRepository;
     use crate::data::error::RepositoryError;
     use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
     use crate::data::traits::TodoRepository;
@@ -124,6 +126,84 @@ mod tests {
             todos,
             categories: Arc::new(MemoryCategoryRepository::default()),
         }
+    }
+
+    /// Counts full-history scans beneath the cache (015-06).
+    #[derive(Clone, Default)]
+    struct CountingTodoRepository {
+        inner: MemoryTodoRepository,
+        list_all_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl TodoRepository for CountingTodoRepository {
+        async fn get(&self, date: &str, priority: u32) -> Option<Todo> {
+            self.inner.get(date, priority).await
+        }
+        async fn list_for_date(&self, date: &str) -> Vec<Todo> {
+            self.inner.list_for_date(date).await
+        }
+        async fn save(&self, todo: &Todo) -> Result<(), String> {
+            self.inner.save(todo).await
+        }
+        async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+            self.inner.save_many(todos).await
+        }
+        async fn delete_for_date(&self, date: &str) -> Result<(), String> {
+            self.inner.delete_for_date(date).await
+        }
+        async fn set_done(&self, date: &str, priority: u32, done: bool) -> Result<(), String> {
+            self.inner.set_done(date, priority, done).await
+        }
+        async fn allocate_added_priority(&self, date: &str) -> u32 {
+            self.inner.allocate_added_priority(date).await
+        }
+        async fn has_recorded(&self, date: &str) -> bool {
+            self.inner.has_recorded(date).await
+        }
+        async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
+            self.list_all_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.list_all().await
+        }
+    }
+
+    /// 015-06: the page and its chart share one history scan; a write through
+    /// the same state invalidates the cache so the next report is fresh.
+    #[tokio::test]
+    async fn page_and_chart_share_one_scan_until_a_write() {
+        let counting = CountingTodoRepository::default();
+        counting
+            .inner
+            .save(&Todo::new("2026-12-03", "First", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let state = AppState {
+            todos: Arc::new(CachedTodoRepository::new(Arc::new(counting.clone()))),
+            categories: Arc::new(MemoryCategoryRepository::default()),
+        };
+        let query = || RawQuery(Some("period=week&date=2026-12-03".to_string()));
+
+        let page = show(State(state.clone()), query(), HeaderMap::new()).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert!(body_text(page).await.contains("<dt>Planned</dt><dd>1</dd>"));
+
+        let chart = trend_svg(State(state.clone()), query()).await;
+        assert_eq!(chart.status(), StatusCode::OK);
+        assert_eq!(counting.list_all_calls.load(Ordering::SeqCst), 1);
+
+        state
+            .todos
+            .save(&Todo::new("2026-12-03", "Second", 2, false, "").unwrap())
+            .await
+            .unwrap();
+        let fresh = show(State(state), query(), HeaderMap::new()).await;
+        assert_eq!(fresh.status(), StatusCode::OK);
+        assert!(
+            body_text(fresh)
+                .await
+                .contains("<dt>Planned</dt><dd>2</dd>")
+        );
+        assert_eq!(counting.list_all_calls.load(Ordering::SeqCst), 2);
     }
 
     struct FailingRepo;
