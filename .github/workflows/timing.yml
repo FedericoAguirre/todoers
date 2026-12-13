@@ -1,0 +1,22 @@
+name: Validate timing.csv
+
+on:
+  push:
+    paths:
+      - "timing.csv"
+      - "scripts/validate_timing.py"
+      - ".github/workflows/timing.yml"
+  pull_request:
+    paths:
+      - "timing.csv"
+      - "scripts/validate_timing.py"
+      - ".github/workflows/timing.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate timing.csv (AGENTS.md section 9)
+        run: python3 scripts/validate_timing.py
