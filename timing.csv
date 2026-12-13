@@ -1,52 +1,52 @@
-Feature,MinutesEstimation,AIModel,Start,End,SpecMisses,FixesStart,FixesEnd,Fixes,Notes
-001-Start,660,Hy4 flash Free,2026-11-28 22:14:00,2026-11-28 22:46:00,1,2026-11-28 22:55:00,2026-11-29 0:18:00,7,
-002-Split_main,165,Hy4 flash Free,2026-11-29 10:40:00,2026-11-29 10:54:00,0,,,0,
-003_clone_todos,150,DeepSeek V4.1 Flash Free,2026-11-30 20:43:00,2026-11-30 20:53:00,0,2026-11-30 21:01:00,2026-11-30 21:19:00,1,"Cloning worked as expected, after cleaning previous todos"
-004_todos_progress_gadget,150,DeepSeek V4.1 Flash Free,2026-11-30 22:44:10,2026-11-30 22:49:12,1,2026-11-30 23:09:25,2026-11-30 23:51:47,3,"QA verified server-side counts, OOB refresh on toggle and description edits, empty state, aria-live, 360px layout, and the single-accent design with a check glyph for Completed. One spec miss found (stale counts after description edits) and fixed; the green/red color experiment was reverted after UX review. 41 tests pass, fmt/clippy/release build clean."
-005_reporting_module_spec,6,DeepSeek V4.1 Flash Free,2026-12-03 13:54:00,2026-12-03 14:00:00,0,,,0,"Business Analyst interaction: 7W requirements refinement for the reporting module (periods, metrics, future-date rule, category breakdown, accessibility). Specification only, no code. P1 development estimate recorded in the spec: 330 minutes."
-005_reporting_module_spec_followup,16,DeepSeek V4.1 Flash Free,2026-12-03 14:00:00,2026-12-03 14:17:19,,,,0,"Follow-up App User interview: periods reduced to week/month/quarter/year; dual comparison (previous equivalent and same period last year); streak on empty days; trend bars; no CSV, overdue panel, day mode, or custom range. Full scope, estimate 500 minutes."
-005_reporting_module_spec_po_refinement,20,DeepSeek V4.1 Flash Free,2026-12-03 14:23:31,2026-12-03 14:29:22,,,,0,"Product Owner review resolved week boundary, today's rate/streak treatment, comparison cap and disclosure, streak scope, Uncategorized collision, and the performance definition. Specification only, no code."
-005_reporting_module_spec_architect_refinement,25,DeepSeek V4.1 Flash Free,2026-12-03 14:36:30,2026-12-03 14:54:26,,,,0,"Sr Software Architect refinement: chose SCAN + pipelined HGETALL with no index/cache, fallible read mapped to 503, server-rendered SVG trend with downloadable image, TodoRepository extension, single HTMX handler, exact whole-history streak, and amended the export non-goal. Updated Section 7 plus AGENTS.md and README.md; no production code."
-005_reporting_module_backlog,60,DeepSeek V4.1 Flash Free,2026-12-03 19:37:02,2026-12-03 19:49:54,0,2026-12-05 10:15:21,2026-12-05 10:31:19,2,"Backlog created: 21 tasks, 575 min total, largest 55 min (all below the 480 min split threshold). Aligned to Section 7: Window.elapsed_end, report_period::resolve(period, reference, today) returning both baselines, report_chart_view::render(&Report, Mode), streak inside the summary card, InvalidDate notice, and Report.rate = None only for future-only / Some(0) for an empty elapsed period. Seven implementation lanes plus two reviewers, critical path 230 min. No production code written."
-B-01_repository_error_and_list_all_contract,30,Big Pickle (opencode/big-pickle),2026-12-05 09:36:29,2026-12-05 09:38:18,,,,0,
-B-02_redis_list_all_scan_pipeline,50,Big Pickle (opencode/big-pickle),2026-12-05 09:38:38,2026-12-05 09:38:38,,,,0,
-B-03_report_domain_model,20,Big Pickle (opencode/big-pickle),2026-12-05 09:39:17,2026-12-05 09:39:57,,,,0,
-B-04_period_resolver_and_baselines,40,Big Pickle (opencode/big-pickle),2026-12-05 09:40:04,2026-12-05 09:41:41,,,,0,
-B-05_service_core_totals_and_notices,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
-B-06_categories_and_weekdays,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
-B-07_trend_buckets,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:41,,,,0,
-B-08_comparisons,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:41,2026-12-05 09:41:42,,,,0,
-B-09_streak,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:42,2026-12-05 09:41:42,,,,0,
-B-10_service_test_suite,20,Big Pickle (opencode/big-pickle),2026-12-05 09:41:42,2026-12-05 09:41:42,,,,0,
-B-11_reports_handler,35,Big Pickle (opencode/big-pickle),2026-12-05 09:41:47,2026-12-05 09:46:19,,,,0,
-B-18_nav_and_stylesheet,30,Big Pickle (opencode/big-pickle),2026-12-05 09:42:10,2026-12-05 09:46:19,,,,0,
-B-12_trend_svg_endpoint,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:18,2026-12-05 09:49:18,,,,0,
-B-13_report_page_shell,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:18,2026-12-05 09:49:18,,,,0,
-B-14_data_blocks,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
-B-15_trend_svg_renderer,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
-B-16_svg_test_matrix,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
-B-17_trend_section_and_download,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
-B-19_documentation_reconciliation,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:19,,,,0,
-B-20_macos_uat,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:19,2026-12-05 09:49:20,,,,0,
-B-21_pi_cross_compile_and_smoke,15,Big Pickle (opencode/big-pickle),2026-12-05 09:49:20,2026-12-05 09:49:20,,,,0,
-005_reporting_module_time_window_fix,15,Big Pickle (opencode/big-pickle),2026-12-05 10:13:50,2026-12-05 10:14:53,,2026-12-05 10:30:36,2026-12-05 10:31:19,1,
-006_import_todos spec writing,60,Big Pickle (opencode/big-pickle),2026-12-05 11:20:00,2026-12-05 12:33:00,,,,0,"PO review/refinement of 006 import-todos spec: clarified day-scoped overwrite, strict parsing/line errors, API+web contract, category/idempotency rules, limits, and DoD. Requirements only, no code."
-006_import_todos,180,Big Pickle (opencode/big-pickle),2026-12-05 13:33:40,2026-12-05 13:40:46,,2026-12-05 14:02:49,2026-12-05 14:03:13,1,
-Specs writing,240,Muse (Whatsapp),2026-12-05 15:37:00,2026-12-05 16:02:00,,,,0,"Specs writing for 007 redis_docker, pipelines, ConnectionManager, and Export module. Requirements only, no code."
-007_redis_docker,60,Big Pickle (opencode/big-pickle),2026-12-05 18:35:47,2026-12-05 18:37:53,,,,0,
-008_HGETALL_pipeline,90,Big Pickle (opencode/big-pickle),2026-12-05 19:03:38,2026-12-05 19:07:43,,,,0,
-009_Use_ConnectionManager_for_reconnect,105,Big Pickle,2026-12-05 19:17:53,2026-12-05 19:28:36,,,,0,
-010_export_todos,240,Qwen4 Max (opencode-go/qwen4-max),2026-12-05 20:01:37,2026-12-05 20:06:38,,2026-12-05 20:20:03,2026-12-05 20:33:27,2,The fixes were due to a plan cut off
-011_calendar_input_keyboard_fix,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-05 20:55:24,2026-12-05 20:59:50,,,,0,
-012_reporting_period_selection,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-06 16:06:10,2026-12-06 16:09:57,,,,0,
-012_raspberry_deploy,360,Qwen4 Max (opencode-go/qwen4-max),2026-12-06 17:09:03,2026-12-06 17:14:39,1,2026-12-06 17:22:20,2026-12-06 17:30:43,2,"Incomplete spec: 012_raspberry_deploy did not cover downloading the CI-built binary from the GitHub Actions release workflow (only a manual artifact download was documented). Fix adds --from-ci/--run-id to scripts/deploy.sh: gh run download of todoers-armv6l from the latest successful release.yml run (or a pinned run), 32-bit ARM verification, no local build; README and AGENTS.md updated. shellcheck clean; dry-run and no-run error paths verified. End-to-end CI verification (fix 2): dispatched release.yml run 47716362633 (both targets green). Live --from-ci test exposed a bug: gh run download refuses to overwrite an existing binary; fixed by extracting to a mktemp staging dir and mv -f into place (failed downloads leave the previous binary intact). Re-test: real download + ARM check passed, transfer isolated to a black-hole test env; SHA-256 of the deployed-path binary matches a direct artifact download. Production Pi untouched."
-013_gadget_relocation,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-06 18:43:40,2026-12-06 18:49:44,,,,0,
-014_clone_selected_day,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-07 21:56:18,2026-12-07 21:58:32,,,,0,
-015_01_double_day_load,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:03:06,2026-12-08 23:07:14,,,,0,
-015_02_single_read_edit_handlers,150,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:07:20,2026-12-08 23:10:18,,,,0,
-015_03_static_assets_cache,60,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:10:23,2026-12-08 23:11:33,,,,0,
-015_04_release_profile_tuning,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:11:38,2026-12-08 23:13:32,,,,0,
-015_05_pipelined_bulk_saves,180,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:13:53,2026-12-08 23:17:25,,,,0,
-015_06_reports_cache,210,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:17:30,2026-12-08 23:22:07,,,,0,
-015_07_http_compression,150,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:22:12,2026-12-08 23:25:52,,,,0,
-015_08_category_sismember,45,Qwen4 Max (opencode-go/qwen4-max),2026-12-08 23:25:56,2026-12-08 23:27:58,,,,0,
+Feature,Kind,MinutesEstimation,AIModel,Start,End,HumanReviewStart,HumanReviewEnd,SpecMisses,FixesStart,FixesEnd,Fixes,Notes
+001-Start,implementation,660,hy4-flash,2026-11-28 22:14:00,2026-11-28 22:46:00,,,1,2026-11-28 22:55:00,2026-11-29 0:18:00,7,
+002-Split_main,implementation,165,hy4-flash,2026-11-29 10:40:00,2026-11-29 10:54:00,,,0,,,0,
+003_clone_todos,implementation,150,deepseek-v4.1-flash,2026-11-30 20:43:00,2026-11-30 20:53:00,,,0,2026-11-30 21:01:00,2026-11-30 21:19:00,1,"Cloning worked as expected, after cleaning previous todos"
+004_todos_progress_gadget,implementation,150,deepseek-v4.1-flash,2026-11-30 22:44:10,2026-11-30 22:49:12,,,1,2026-11-30 23:09:25,2026-11-30 23:51:47,3,"QA verified server-side counts, OOB refresh on toggle and description edits, empty state, aria-live, 360px layout, and the single-accent design with a check glyph for Completed. One spec miss found (stale counts after description edits) and fixed; the green/red color experiment was reverted after UX review. 41 tests pass, fmt/clippy/release build clean."
+005_reporting_module_spec,spec,6,deepseek-v4.1-flash,2026-12-03 13:54:00,2026-12-03 14:00:00,,,0,,,0,"Business Analyst interaction: 7W requirements refinement for the reporting module (periods, metrics, future-date rule, category breakdown, accessibility). Specification only, no code. P1 development estimate recorded in the spec: 330 minutes."
+005_reporting_module_spec_followup,spec,16,deepseek-v4.1-flash,2026-12-03 14:00:00,2026-12-03 14:17:19,,,,,,0,"Follow-up App User interview: periods reduced to week/month/quarter/year; dual comparison (previous equivalent and same period last year); streak on empty days; trend bars; no CSV, overdue panel, day mode, or custom range. Full scope, estimate 500 minutes."
+005_reporting_module_spec_po_refinement,spec,20,deepseek-v4.1-flash,2026-12-03 14:23:31,2026-12-03 14:29:22,,,,,,0,"Product Owner review resolved week boundary, today's rate/streak treatment, comparison cap and disclosure, streak scope, Uncategorized collision, and the performance definition. Specification only, no code."
+005_reporting_module_spec_architect_refinement,spec,25,deepseek-v4.1-flash,2026-12-03 14:36:30,2026-12-03 14:54:26,,,,,,0,"Sr Software Architect refinement: chose SCAN + pipelined HGETALL with no index/cache, fallible read mapped to 503, server-rendered SVG trend with downloadable image, TodoRepository extension, single HTMX handler, exact whole-history streak, and amended the export non-goal. Updated Section 7 plus AGENTS.md and README.md; no production code."
+005_reporting_module_backlog,spec,60,deepseek-v4.1-flash,2026-12-03 19:37:02,2026-12-03 19:49:54,,,0,2026-12-05 10:15:21,2026-12-05 10:31:19,2,"Backlog created: 21 tasks, 575 min total, largest 55 min (all below the 480 min split threshold). Aligned to Section 7: Window.elapsed_end, report_period::resolve(period, reference, today) returning both baselines, report_chart_view::render(&Report, Mode), streak inside the summary card, InvalidDate notice, and Report.rate = None only for future-only / Some(0) for an empty elapsed period. Seven implementation lanes plus two reviewers, critical path 230 min. No production code written."
+B-01_repository_error_and_list_all_contract,implementation,30,big-pickle,2026-12-05 09:36:29,2026-12-05 09:38:18,,,,,,0,
+B-02_redis_list_all_scan_pipeline,implementation,50,big-pickle,2026-12-05 09:38:38,2026-12-05 09:38:38,,,,,,0,
+B-03_report_domain_model,implementation,20,big-pickle,2026-12-05 09:39:17,2026-12-05 09:39:57,,,,,,0,
+B-04_period_resolver_and_baselines,implementation,40,big-pickle,2026-12-05 09:40:04,2026-12-05 09:41:41,,,,,,0,
+B-05_service_core_totals_and_notices,implementation,20,big-pickle,2026-12-05 09:41:41,2026-12-05 09:41:41,,,,,,0,
+B-06_categories_and_weekdays,implementation,20,big-pickle,2026-12-05 09:41:41,2026-12-05 09:41:41,,,,,,0,
+B-07_trend_buckets,implementation,20,big-pickle,2026-12-05 09:41:41,2026-12-05 09:41:41,,,,,,0,
+B-08_comparisons,implementation,20,big-pickle,2026-12-05 09:41:41,2026-12-05 09:41:42,,,,,,0,
+B-09_streak,implementation,20,big-pickle,2026-12-05 09:41:42,2026-12-05 09:41:42,,,,,,0,
+B-10_service_test_suite,implementation,20,big-pickle,2026-12-05 09:41:42,2026-12-05 09:41:42,,,,,,0,
+B-11_reports_handler,implementation,35,big-pickle,2026-12-05 09:41:47,2026-12-05 09:46:19,,,,,,0,
+B-18_nav_and_stylesheet,implementation,30,big-pickle,2026-12-05 09:42:10,2026-12-05 09:46:19,,,,,,0,
+B-12_trend_svg_endpoint,implementation,15,big-pickle,2026-12-05 09:49:18,2026-12-05 09:49:18,,,,,,0,
+B-13_report_page_shell,implementation,15,big-pickle,2026-12-05 09:49:18,2026-12-05 09:49:18,,,,,,0,
+B-14_data_blocks,implementation,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:19,,,,,,0,
+B-15_trend_svg_renderer,implementation,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:19,,,,,,0,
+B-16_svg_test_matrix,implementation,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:19,,,,,,0,
+B-17_trend_section_and_download,implementation,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:19,,,,,,0,
+B-19_documentation_reconciliation,docs,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:19,,,,,,0,
+B-20_macos_uat,implementation,15,big-pickle,2026-12-05 09:49:19,2026-12-05 09:49:20,,,,,,0,
+B-21_pi_cross_compile_and_smoke,deploy,15,big-pickle,2026-12-05 09:49:20,2026-12-05 09:49:20,,,,,,0,
+005_reporting_module_time_window_fix,fix,15,big-pickle,2026-12-05 10:13:50,2026-12-05 10:14:53,,,,2026-12-05 10:30:36,2026-12-05 10:31:19,1,
+006_import_todos spec writing,spec,60,big-pickle,2026-12-05 11:20:00,2026-12-05 12:33:00,,,,,,0,"PO review/refinement of 006 import-todos spec: clarified day-scoped overwrite, strict parsing/line errors, API+web contract, category/idempotency rules, limits, and DoD. Requirements only, no code."
+006_import_todos,implementation,180,big-pickle,2026-12-05 13:33:40,2026-12-05 13:40:46,,,,2026-12-05 14:02:49,2026-12-05 14:03:13,1,
+Specs writing,spec,240,claude-whatsapp,2026-12-05 15:37:00,2026-12-05 16:02:00,,,,,,0,"Specs writing for 007 redis_docker, pipelines, ConnectionManager, and Export module. Requirements only, no code."
+007_redis_docker,implementation,60,big-pickle,2026-12-05 18:35:47,2026-12-05 18:37:53,,,,,,0,
+008_HGETALL_pipeline,implementation,90,big-pickle,2026-12-05 19:03:38,2026-12-05 19:07:43,,,,,,0,
+009_Use_ConnectionManager_for_reconnect,implementation,105,big-pickle,2026-12-05 19:17:53,2026-12-05 19:28:36,,,,,,0,
+010_export_todos,implementation,240,qwen4-max,2026-12-05 20:01:37,2026-12-05 20:06:38,,,,2026-12-05 20:20:03,2026-12-05 20:33:27,2,The fixes were due to a plan cut off
+011_calendar_input_keyboard_fix,fix,60,qwen4-max,2026-12-05 20:55:24,2026-12-05 20:59:50,,,,,,0,
+012_reporting_period_selection,implementation,60,qwen4-max,2026-12-06 16:06:10,2026-12-06 16:09:57,,,,,,0,
+012_raspberry_deploy,deploy,360,qwen4-max,2026-12-06 17:09:03,2026-12-06 17:14:39,,,1,2026-12-06 17:22:20,2026-12-06 17:30:43,2,"Incomplete spec: 012_raspberry_deploy did not cover downloading the CI-built binary from the GitHub Actions release workflow (only a manual artifact download was documented). Fix adds --from-ci/--run-id to scripts/deploy.sh: gh run download of todoers-armv6l from the latest successful release.yml run (or a pinned run), 32-bit ARM verification, no local build; README and AGENTS.md updated. shellcheck clean; dry-run and no-run error paths verified. End-to-end CI verification (fix 2): dispatched release.yml run 47716362633 (both targets green). Live --from-ci test exposed a bug: gh run download refuses to overwrite an existing binary; fixed by extracting to a mktemp staging dir and mv -f into place (failed downloads leave the previous binary intact). Re-test: real download + ARM check passed, transfer isolated to a black-hole test env; SHA-256 of the deployed-path binary matches a direct artifact download. Production Pi untouched."
+013_gadget_relocation,implementation,45,qwen4-max,2026-12-06 18:43:40,2026-12-06 18:49:44,,,,,,0,
+014_clone_selected_day,implementation,45,qwen4-max,2026-12-07 21:56:18,2026-12-07 21:58:32,,,,,,0,
+015_01_double_day_load,implementation,60,qwen4-max,2026-12-08 23:03:06,2026-12-08 23:07:14,,,,,,0,
+015_02_single_read_edit_handlers,implementation,150,qwen4-max,2026-12-08 23:07:20,2026-12-08 23:10:18,,,,,,0,
+015_03_static_assets_cache,implementation,60,qwen4-max,2026-12-08 23:10:23,2026-12-08 23:11:33,,,,,,0,
+015_04_release_profile_tuning,implementation,45,qwen4-max,2026-12-08 23:11:38,2026-12-08 23:13:32,,,,,,0,
+015_05_pipelined_bulk_saves,implementation,180,qwen4-max,2026-12-08 23:13:53,2026-12-08 23:17:25,,,,,,0,
+015_06_reports_cache,implementation,210,qwen4-max,2026-12-08 23:17:30,2026-12-08 23:22:07,,,,,,0,
+015_07_http_compression,implementation,150,qwen4-max,2026-12-08 23:22:12,2026-12-08 23:25:52,,,,,,0,
+015_08_category_sismember,implementation,45,qwen4-max,2026-12-08 23:25:56,2026-12-08 23:27:58,,,,,,0,

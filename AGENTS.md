@@ -113,3 +113,19 @@ Source of truth for AI agents and developers working on the Todoers app.
 - [ ] `cargo fmt`, `cargo clippy` (no warnings), `cargo test` green.  
 - [ ] Spec updated if behavior changed (the README.md and AGENTS.md are updated in the same change, not later).  
 - [ ] AGENTS.md updated if a rule, decision, or workflow changed.
+- [ ] `timing.csv` row logged per §9 and `python3 scripts/validate_timing.py` passes.
+## 9\. Time logging (timing.csv)
+
+Every story logs one row in `timing.csv` (repository root) when the work is done. The file is the project's measurement record: estimates are conventional human-team minutes, times are wall clock. Schema:
+
+`Feature,Kind,MinutesEstimation,AIModel,Start,End,HumanReviewStart,HumanReviewEnd,SpecMisses,FixesStart,FixesEnd,Fixes,Notes`
+
+Rules:
+
+- **Log `Start` when work begins** (when the branch is created), not from memory at the end. `End` is when the implementation is done. `End` must be after `Start`: zero durations are invalid. If one session covers several tasks, each task gets its own real (approximate is fine) start and end.
+- **`Kind`** is one of `spec`, `implementation`, `fix`, `deploy`, `docs`. Spec writing and refinement are `spec`, never mixed into an implementation row.
+- **`AIModel`** comes from this closed list, exactly as written: `hy4-flash`, `deepseek-v4.1-flash`, `big-pickle`, `claude-whatsapp`, `qwen4-max`. A new model is added to this list and to `scripts/validate_timing.py` in the same change that first uses it.
+- **`HumanReviewStart` / `HumanReviewEnd`** bracket the human review of the result (reading the diff, UAT, acceptance pass). Fill both or leave both empty; a rough bracket is enough — the point is separating human time from session wall clock.
+- **`SpecMisses` is always filled**, `0` when there were none. Empty means "not checked" and is invalid for new rows.
+- **Fixes** done in the same session go in `FixesStart` / `FixesEnd` / `Fixes` on the same row. A fix done later (another day, another PR) gets its own row with `Kind=fix` naming the feature it fixes; never edit a closed row's times.
+- **Validation:** `python3 scripts/validate_timing.py` must pass. CI runs it on every push and pull request that touches `timing.csv`. Rows started before 2026-12-13 are grandfathered (warnings only): their zero durations and empty `SpecMisses` are historical fact and must not be backfilled with invented times.
