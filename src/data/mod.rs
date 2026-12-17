@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
 pub mod cached_todo_repository;
+pub mod change_event;
+pub mod change_log;
+pub mod changelog_repository;
 pub mod error;
 pub mod memory_repository;
 pub mod redis_category_repository;

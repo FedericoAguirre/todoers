@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 
+use super::change_event::{ChangeEvent, ChangeLogError, ChangeSource};
 use super::error::RepositoryError;
 use crate::models::todo::Todo;
 
@@ -42,6 +43,50 @@ pub trait TodoRepository: Send + Sync {
     /// The default is a no-op for repositories that cannot represent a missing
     /// field (tests, caches); the Redis repository overrides it.
     async fn backfill_minutes(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Bulk write with CDC intent attached (018-03). Clone and import are
+    /// the only callers: a state diff cannot tell a clone from a plain
+    /// create, so the source — and, for clone, the source TODO id of each
+    /// copy — travels with the write. `cloned_from` is parallel to `todos`
+    /// (one entry per TODO, `None` when not cloned); it is parallel rather
+    /// than `(new_id, source_id)` pairs because new ids are allocated inside
+    /// the repository, after this call is made.
+    ///
+    /// The default ignores the tagging and behaves exactly like
+    /// `save_many`; only `ChangeLogRepository` overrides it.
+    async fn save_many_tagged(
+        &self,
+        todos: &[Todo],
+        source: ChangeSource,
+        cloned_from: &[Option<u64>],
+    ) -> Result<(), String> {
+        let _ = (source, cloned_from);
+        self.save_many(todos).await
+    }
+
+    /// Read the whole CDC change log in stream order (018-05).
+    ///
+    /// The default reports the log as unavailable rather than returning an
+    /// empty history that would masquerade as data; `ChangeLogRepository`
+    /// overrides it. An entry with a missing/invalid `time_minutes` (or any
+    /// other schema violation) surfaces as `ChangeLogError::InvalidEvent`,
+    /// never as a fabricated zero.
+    async fn list_changes(&self) -> Result<Vec<ChangeEvent>, ChangeLogError> {
+        Err(ChangeLogError::Backend(
+            "change log is not available on this repository".to_string(),
+        ))
+    }
+
+    /// One-time CDC baseline migration (018-04): assign stable ids to
+    /// pre-existing TODOs and append one honest `baseline` event per TODO,
+    /// guarded by the `todo:changes:baseline` marker. Runs at startup after
+    /// `backfill_minutes`; failure aborts startup.
+    ///
+    /// The default is a no-op for repositories without a change log;
+    /// `ChangeLogRepository` overrides it.
+    async fn cdc_baseline(&self) -> Result<(), String> {
         Ok(())
     }
 }

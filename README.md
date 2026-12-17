@@ -281,6 +281,45 @@ A missing `end` defaults to today; a missing `start`, an invalid date, or a rang
 
 The CSV has one header row, `key,date,weekday,priority,description,category,is_done`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
 
+## Change history (CDC)
+
+Every TODO change is recorded as a timestamped event in the Redis Stream
+`todo:changes` (feature 018), so task execution times can be measured from
+real history instead of guesses. Each TODO carries a stable `id` (allocated
+from `todo:id:seq`, never changed) and a schema `version` (always `1`);
+pre-existing TODOs entered the log through a one-time `baseline` event at
+first startup after the feature deployed, marked by the
+`todo:changes:baseline` key. Baseline timestamps are migration time, never
+creation time, and cycle-time metrics report baseline-origin tasks
+separately.
+
+Events carry the full after-state, including `time_minutes`: the canonical
+self-reported whole minutes dedicated to the task (integer `0..=10080`,
+always present in every event). Missing or invalid values are rejected —
+never clamped or defaulted — and abort the write. There is no
+`hours`/`minutes`/`duration`/`elapsed` duplicate; wall-clock metrics
+(lead/active time, lateness) are derived from event timestamps, while
+effort statistics come from `reported_minutes`, the completion event's
+`time_minutes`. Clone and import events carry `time_minutes = 0`.
+
+Inspect the log and read model:
+
+```bash
+redis-cli XLEN todo:changes
+redis-cli XRANGE todo:changes - + COUNT 5
+redis-cli GET todo:changes:baseline
+curl 'http://localhost:3000/api/todos/history/1'
+curl 'http://localhost:3000/api/reports/cycle-times?from=2026-12-01&to=2026-12-31'
+```
+
+Operational rules: the stream is append-only and must be included in any
+Redis backup/restore procedure; `MAXLEN ~ 100000` on append is a safety
+cap, not a retention policy; deleting `todo:changes:baseline` re-runs
+baseline assignment safely but is not a routine operation; restoring an old
+Redis snapshot without the stream (or vice versa) breaks history continuity
+and must be treated as a data-loss event, not a routine rollback. Take a
+snapshot (`BGSAVE`) before deploying this feature to production.
+
 ## Raspberry Pi / Service Deployment
 
 The Pi runs Todoers as a **systemd service** (`todoers`) backed by its own system Redis 6.2.6 on Database 0. The release binary is self-contained — the stylesheet, HTMX and the ES modules are embedded at compile time — so deploying is copying a single file. `scripts/deploy.sh` automates the whole process: cross-compile → `scp` to the Pi's `$HOME` → install/update the service through `scripts/pi/install-service.sh` → restart → health check.

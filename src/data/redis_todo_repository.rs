@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use async_trait::async_trait;
 use redis::aio::ConnectionManager;
 
+use super::change_log::ID_SEQUENCE;
 use super::error::RepositoryError;
 use super::traits::TodoRepository;
 use crate::models::todo::Todo;
@@ -108,9 +109,24 @@ impl TodoRepository for RedisTodoRepository {
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
+        // Stable identity (018-01): a TODO entering the store without an id
+        // is allocated one from `todo:id:seq` on an internal clone; the
+        // caller's value is not mutated through the trait signature.
+        // `time_minutes` is preserved exactly, including 0.
+        let mut stored = todo.clone();
+        if stored.id.is_none() {
+            let mut connection = self.connection.clone();
+            let id: u64 = redis::cmd("INCR")
+                .arg(ID_SEQUENCE)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to allocate TODO id: {error}"))?;
+            stored.id = Some(id);
+        }
+        stored.version = 1;
         let mut command = redis::cmd("HSET");
-        command.arg(todo.key());
-        for (field, value) in todo.to_fields() {
+        command.arg(stored.key());
+        for (field, value) in stored.to_fields() {
             command.arg(field).arg(value);
         }
         let mut connection = self.connection.clone();
@@ -130,8 +146,32 @@ impl TodoRepository for RedisTodoRepository {
         if todos.is_empty() {
             return Ok(());
         }
+        // One INCRBY block for every TODO entering the store without an id
+        // (018-01), never one round trip per TODO.
+        let mut stored: Vec<Todo> = todos.to_vec();
+        let missing: Vec<usize> = stored
+            .iter()
+            .enumerate()
+            .filter(|(_, todo)| todo.id.is_none())
+            .map(|(index, _)| index)
+            .collect();
         let mut connection = self.connection.clone();
-        for chunk in todos.chunks(FETCH_BATCH) {
+        if !missing.is_empty() {
+            let last: u64 = redis::cmd("INCRBY")
+                .arg(ID_SEQUENCE)
+                .arg(missing.len())
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to allocate TODO ids: {error}"))?;
+            let first = last + 1 - missing.len() as u64;
+            for (offset, index) in missing.into_iter().enumerate() {
+                stored[index].id = Some(first + offset as u64);
+            }
+        }
+        for todo in stored.iter_mut() {
+            todo.version = 1;
+        }
+        for chunk in stored.chunks(FETCH_BATCH) {
             let mut pipe = redis::pipe();
             for todo in chunk {
                 pipe.cmd("HSET").arg(todo.key());
@@ -649,7 +689,20 @@ mod tests {
         let bulk = repository.list_for_date(date).await;
 
         assert_eq!(bulk.len(), FETCH_BATCH + 1);
-        assert_eq!(bulk, one_by_one);
+        // Field for field identical except identity: overwritten TODOs' ids
+        // are retired and never reused (018-01), so the bulk rewrite carries
+        // fresh ids, all present and contiguous in allocation order.
+        for (bulk_todo, single_todo) in bulk.iter().zip(&one_by_one) {
+            assert_eq!(bulk_todo.date, single_todo.date);
+            assert_eq!(bulk_todo.todo, single_todo.todo);
+            assert_eq!(bulk_todo.priority, single_todo.priority);
+            assert_eq!(bulk_todo.is_done, single_todo.is_done);
+            assert_eq!(bulk_todo.time_minutes, single_todo.time_minutes);
+            assert_ne!(bulk_todo.id, single_todo.id);
+        }
+        let ids: Vec<u64> = bulk.iter().filter_map(|todo| todo.id).collect();
+        assert_eq!(ids.len(), bulk.len());
+        assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1));
 
         repository.delete_for_date(date).await.unwrap();
     }

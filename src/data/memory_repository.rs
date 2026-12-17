@@ -14,6 +14,17 @@ pub struct MemoryTodoRepository {
     rows: Arc<Mutex<HashMap<String, Todo>>>,
     added_sequence: Arc<Mutex<HashMap<String, u32>>>,
     backfilled: Arc<Mutex<bool>>,
+    /// Stable-id counter mirroring Redis `todo:id:seq` (018-01).
+    id_sequence: Arc<Mutex<u64>>,
+}
+
+impl MemoryTodoRepository {
+    /// Test hook: store a TODO exactly as given, without id allocation, to
+    /// simulate a legacy hash written before identity existed.
+    #[cfg(test)]
+    pub fn insert_legacy(&self, todo: Todo) {
+        self.rows.lock().unwrap().insert(todo.key(), todo);
+    }
 }
 
 #[async_trait]
@@ -40,7 +51,17 @@ impl TodoRepository for MemoryTodoRepository {
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
-        self.rows.lock().unwrap().insert(todo.key(), todo.clone());
+        // Mirror the Redis repository (018-01): a TODO entering the store
+        // without an id gets the next stable id; version is stamped 1.
+        // `time_minutes` is preserved exactly, including 0.
+        let mut stored = todo.clone();
+        if stored.id.is_none() {
+            let mut sequence = self.id_sequence.lock().unwrap();
+            *sequence += 1;
+            stored.id = Some(*sequence);
+        }
+        stored.version = 1;
+        self.rows.lock().unwrap().insert(stored.key(), stored);
         Ok(())
     }
 
@@ -197,7 +218,46 @@ mod tests {
             .collect();
         repository.save_many(&todos).await.unwrap();
 
-        assert_eq!(repository.list_for_date("2026-12-01").await, todos);
+        // Stored TODOs gain stable ids in allocation order (018-01); every
+        // other field, including `time_minutes`, round-trips unchanged.
+        let stored = repository.list_for_date("2026-12-01").await;
+        assert_eq!(
+            stored.iter().map(|todo| todo.id).collect::<Vec<_>>(),
+            vec![Some(1), Some(2), Some(3)]
+        );
+        for (stored, original) in stored.iter().zip(&todos) {
+            assert_eq!(stored.todo, original.todo);
+            assert_eq!(stored.time_minutes, original.time_minutes);
+            assert_eq!(stored.version, 1);
+        }
+    }
+
+    /// 018-01: editing preserves the id; a fresh copy gets a new one.
+    #[tokio::test]
+    async fn identity_is_stable_across_edits_and_fresh_for_copies() {
+        let repository = MemoryTodoRepository::default();
+        repository
+            .save(&Todo::new("2026-12-01", "Task", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let mut edited = repository.list_for_date("2026-12-01").await.remove(0);
+        let id = edited.id;
+        assert!(id.is_some());
+        edited.todo = "Task edited".to_string();
+        edited.time_minutes = 45;
+        repository.save(&edited).await.unwrap();
+        let stored = repository.list_for_date("2026-12-01").await.remove(0);
+        assert_eq!(stored.id, id);
+        assert_eq!(stored.time_minutes, 45);
+
+        // A clone-style copy (fresh TODO, zero minutes) gets a new id.
+        repository
+            .save(&Todo::new("2026-12-02", "Task edited", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let copy = repository.list_for_date("2026-12-02").await.remove(0);
+        assert_ne!(copy.id, id);
+        assert_eq!(copy.time_minutes, 0);
     }
 
     #[tokio::test]
