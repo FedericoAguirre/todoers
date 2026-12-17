@@ -17,7 +17,7 @@ use tower_http::compression::CompressionLayer;
 use crate::data::{
     AppState, cached_todo_repository::CachedTodoRepository,
     redis_category_repository::RedisCategoryRepository, redis_client,
-    redis_todo_repository::RedisTodoRepository,
+    redis_todo_repository::RedisTodoRepository, traits::TodoRepository,
 };
 
 async fn health() -> &'static str {
@@ -74,6 +74,10 @@ fn app_router(state: AppState) -> Router {
             patch(controllers::todo_controller::done),
         )
         .route(
+            "/todos/{date}/{priority}/minutes",
+            patch(controllers::todo_controller::minutes),
+        )
+        .route(
             "/categories",
             get(controllers::category_controller::page).post(controllers::category_controller::add),
         )
@@ -105,6 +109,15 @@ async fn main() {
     let todos = Arc::new(CachedTodoRepository::new(Arc::new(
         RedisTodoRepository::new(connection.clone()),
     )));
+
+    // One-time startup migration (017-01): every pre-existing TODO hash gains
+    // `time_minutes = 0`, guarded by `todo:time_minutes:backfill`. Reads also
+    // tolerate a missing field, so a failed migration only delays the explicit
+    // stored value; it never blocks serving.
+    if let Err(error) = todos.backfill_minutes().await {
+        eprintln!("time_minutes backfill skipped: {error}");
+    }
+
     let state = AppState {
         todos,
         categories: Arc::new(categories),
@@ -224,6 +237,25 @@ mod tests {
             .unwrap();
         assert_eq!(decoded, String::from_utf8(plain).unwrap());
         assert!(decoded.contains("Daily TODOs"));
+    }
+
+    /// Asset URLs carry a content fingerprint (`?v=…`), so the route must keep
+    /// serving the embedded file when the query is present.
+    #[tokio::test]
+    async fn fingerprinted_asset_urls_still_serve_the_embedded_file() {
+        let address = spawn_app().await;
+
+        let (status, _headers, body) = get(&address, "/").await;
+        assert_eq!(status, 200);
+        assert!(body.contains("/static/styles.css?v="));
+        assert!(body.contains("/static/js/todo-form.js?v="));
+
+        let (status, headers, css) = get(&address, "/static/styles.css?v=abc123").await;
+        assert_eq!(status, 200);
+        let lower = headers.to_lowercase();
+        assert!(lower.contains("content-type: text/css; charset=utf-8"));
+        assert!(lower.contains("public, max-age=31536000, immutable"));
+        assert!(css.contains(".todo-row"));
     }
 
     /// 015-07: the trend SVG compresses too, keeping every existing header.

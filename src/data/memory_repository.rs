@@ -5,7 +5,7 @@ use async_trait::async_trait;
 
 use super::error::RepositoryError;
 use super::traits::{CategoryRepository, TodoRepository};
-use crate::models::todo::Todo;
+use crate::models::todo::{MAX_TIME_MINUTES, Todo};
 
 /// In-memory TODO repository used by tests without a live Redis server.
 #[allow(dead_code)]
@@ -13,6 +13,7 @@ use crate::models::todo::Todo;
 pub struct MemoryTodoRepository {
     rows: Arc<Mutex<HashMap<String, Todo>>>,
     added_sequence: Arc<Mutex<HashMap<String, u32>>>,
+    backfilled: Arc<Mutex<bool>>,
 }
 
 #[async_trait]
@@ -89,6 +90,22 @@ impl TodoRepository for MemoryTodoRepository {
         let mut rows: Vec<Todo> = self.rows.lock().unwrap().values().cloned().collect();
         rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
         Ok(rows)
+    }
+
+    /// The in-memory model cannot represent a missing field, so this only
+    /// clamps impossible values and records that the one-time migration ran.
+    async fn backfill_minutes(&self) -> Result<(), String> {
+        let mut done = self.backfilled.lock().unwrap();
+        if *done {
+            return Ok(());
+        }
+        for todo in self.rows.lock().unwrap().values_mut() {
+            if todo.time_minutes > MAX_TIME_MINUTES {
+                todo.time_minutes = 0;
+            }
+        }
+        *done = true;
+        Ok(())
     }
 }
 
@@ -212,5 +229,24 @@ mod tests {
                 ("2026-12-01".to_string(), 1),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn backfill_preserves_valid_minutes_and_is_idempotent() {
+        let repository = MemoryTodoRepository::default();
+        repository
+            .save(
+                &Todo::new("2026-12-01", "Keep", 1, false, "")
+                    .unwrap()
+                    .with_minutes(45),
+            )
+            .await
+            .unwrap();
+
+        repository.backfill_minutes().await.unwrap();
+        repository.backfill_minutes().await.unwrap();
+
+        let todos = repository.list_for_date("2026-12-01").await;
+        assert_eq!(todos[0].time_minutes, 45);
     }
 }

@@ -34,6 +34,16 @@ pub trait TodoRepository: Send + Sync {
     /// `RepositoryError` (never as an empty list). The returned list is not
     /// filtered by date; callers own windowing and ordering.
     async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError>;
+
+    /// One-time startup migration: write `time_minutes = 0` onto every stored
+    /// TODO hash that lacks the field, then set the marker key
+    /// `todo:time_minutes:backfill`. Existing values are never overwritten.
+    ///
+    /// The default is a no-op for repositories that cannot represent a missing
+    /// field (tests, caches); the Redis repository overrides it.
+    async fn backfill_minutes(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Persistence boundary for the shared, unique category catalog.

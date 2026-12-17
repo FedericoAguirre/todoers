@@ -371,6 +371,32 @@ mod tests {
         assert!(repository.list_for_date("2026-11-27").await.is_empty());
     }
 
+    /// 017-01: a cloned TODO starts at zero minutes; the source keeps its own.
+    #[tokio::test]
+    async fn clone_zeroes_minutes_and_leaves_the_source_untouched() {
+        let repository = MemoryTodoRepository::default();
+        seed(
+            &repository,
+            Todo::new("2026-11-26", "Timed", 1, false, "Work")
+                .unwrap()
+                .with_minutes(45),
+        )
+        .await;
+
+        clone_day(&repository, "2026-11-26", "2026-12-01")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            repository.list_for_date("2026-12-01").await[0].time_minutes,
+            0
+        );
+        assert_eq!(
+            repository.list_for_date("2026-11-26").await[0].time_minutes,
+            45
+        );
+    }
+
     #[tokio::test]
     async fn rejects_invalid_dates() {
         let repository = MemoryTodoRepository::default();

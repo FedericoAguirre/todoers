@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use crate::models::todo::Todo;
 
 /// Header row of every exported CSV file.
-pub const HEADER: &str = "key,date,weekday,priority,description,category,is_done";
+pub const HEADER: &str = "key,date,weekday,priority,description,category,is_done,time_minutes";
 
 /// Why a requested export range cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +87,7 @@ pub fn export_csv(todos: &[Todo], start: NaiveDate, end: NaiveDate) -> Option<St
     output.push('\n');
     for todo in selected {
         output.push_str(&format!(
-            "{key},{date},{weekday},{priority},{description},{category},{is_done}\n",
+            "{key},{date},{weekday},{priority},{description},{category},{is_done},{time_minutes}\n",
             key = todo.key(),
             date = todo.date,
             weekday = todo.weekday,
@@ -95,6 +95,7 @@ pub fn export_csv(todos: &[Todo], start: NaiveDate, end: NaiveDate) -> Option<St
             description = escape_field(&todo.todo),
             category = escape_field(&todo.category),
             is_done = todo.is_done,
+            time_minutes = todo.time_minutes,
         ));
     }
     Some(output)
@@ -173,17 +174,33 @@ mod tests {
         assert_eq!(lines[0], HEADER);
         assert_eq!(
             lines[1],
-            "todo:20261201:priority:1,2026-12-01,2,1,Priority one,,false"
+            "todo:20261201:priority:1,2026-12-01,2,1,Priority one,,false,0"
         );
         assert_eq!(
             lines[2],
-            "todo:20261201:priority:2,2026-12-01,2,2,Priority two,Home,true"
+            "todo:20261201:priority:2,2026-12-01,2,2,Priority two,Home,true,0"
         );
         assert_eq!(
             lines[3],
-            "todo:20261202:priority:1,2026-12-02,3,1,Second day,Work,false"
+            "todo:20261202:priority:1,2026-12-02,3,1,Second day,Work,false,0"
         );
         assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn csv_exports_the_minutes_as_the_last_column() {
+        let todos = vec![
+            todo("2026-12-01", "Zero", 1, false, "Work"),
+            todo("2026-12-01", "Forty five", 2, false, "Work").with_minutes(45),
+            todo("2026-12-01", "Six hundred", 3, true, "Work").with_minutes(600),
+        ];
+        let csv = export_csv(&todos, d("2026-12-01"), d("2026-12-01")).unwrap();
+        let lines: Vec<&str> = csv.lines().collect();
+        assert_eq!(lines[0], HEADER);
+        assert!(lines[0].ends_with(",time_minutes"));
+        assert!(lines[1].ends_with(",0"));
+        assert!(lines[2].ends_with(",45"));
+        assert!(lines[3].ends_with(",600"));
     }
 
     #[test]
