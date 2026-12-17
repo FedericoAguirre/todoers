@@ -85,6 +85,16 @@ impl TodoRepository for CachedTodoRepository {
         self.inner.has_recorded(date).await
     }
 
+    /// Startup migration delegates to the wrapped store; a successful run may
+    /// have written hashes, so the shared history cache is dropped.
+    async fn backfill_minutes(&self) -> Result<(), String> {
+        let result = self.inner.backfill_minutes().await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
     /// Fill the cache on a miss; serve a clone of it on a hit. A failed scan
     /// is never cached as an empty list — the error propagates untouched.
     async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {

@@ -1,5 +1,8 @@
 use chrono::{Datelike, NaiveDate};
 
+/// Sanity cap for self-reported minutes: one week. Not a product limit.
+pub const MAX_TIME_MINUTES: u32 = 10080;
+
 /// A single TODO for a specific day, stored as one Redis hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Todo {
@@ -9,6 +12,8 @@ pub struct Todo {
     pub is_done: bool,
     pub weekday: u32,
     pub category: String,
+    /// Minutes dedicated to the task, self-reported by the user (0 by default).
+    pub time_minutes: u32,
 }
 
 impl Todo {
@@ -32,7 +37,14 @@ impl Todo {
             is_done,
             weekday: parsed.weekday().number_from_monday(),
             category: category.to_string(),
+            time_minutes: 0,
         })
+    }
+
+    /// Override the minutes on a freshly built TODO (clamped to the sanity cap).
+    pub fn with_minutes(mut self, minutes: u32) -> Self {
+        self.time_minutes = minutes.min(MAX_TIME_MINUTES);
+        self
     }
 
     /// Redis key: todo:YYYYMMDD:priority:N
@@ -56,6 +68,7 @@ impl Todo {
             ("is_done".to_string(), self.is_done.to_string()),
             ("weekday".to_string(), self.weekday.to_string()),
             ("category".to_string(), self.category.clone()),
+            ("time_minutes".to_string(), self.time_minutes.to_string()),
         ]
     }
 
@@ -82,12 +95,22 @@ impl Todo {
                 .parse()
                 .unwrap_or_else(|_| parsed.weekday().number_from_monday()),
             category: get("category"),
+            time_minutes: parse_minutes(&get("time_minutes")),
         })
     }
 
     pub fn has_description(&self) -> bool {
         !self.todo.trim().is_empty()
     }
+}
+
+/// Tolerant parse for the stored `time_minutes` field: missing or malformed
+/// values become `0`, and values above the sanity cap are clamped.
+fn parse_minutes(raw: &str) -> u32 {
+    raw.trim()
+        .parse::<u32>()
+        .map(|minutes| minutes.min(MAX_TIME_MINUTES))
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -105,5 +128,63 @@ mod tests {
     fn rejects_invalid_date_and_zero_priority() {
         assert!(Todo::new("not-a-date", "x", 1, false, "").is_err());
         assert!(Todo::new("2026-11-26", "x", 0, false, "").is_err());
+    }
+
+    #[test]
+    fn a_new_todo_starts_at_zero_minutes() {
+        let todo = Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap();
+        assert_eq!(todo.time_minutes, 0);
+        assert!(
+            todo.to_fields()
+                .iter()
+                .any(|(field, value)| field == "time_minutes" && value == "0")
+        );
+    }
+
+    #[test]
+    fn minutes_round_trip_and_clamp() {
+        let todo = Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+            .unwrap()
+            .with_minutes(45);
+        assert_eq!(todo.time_minutes, 45);
+        let fields = todo.to_fields();
+        assert_eq!(
+            Todo::from_fields("2026-11-26", 1, &fields)
+                .unwrap()
+                .time_minutes,
+            45
+        );
+
+        let capped = Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+            .unwrap()
+            .with_minutes(MAX_TIME_MINUTES + 10);
+        assert_eq!(capped.time_minutes, MAX_TIME_MINUTES);
+    }
+
+    #[test]
+    fn missing_or_malformed_minutes_parse_as_zero() {
+        let without_field: Vec<(String, String)> = Todo::new("2026-11-26", "x", 1, false, "")
+            .unwrap()
+            .to_fields()
+            .into_iter()
+            .filter(|(field, _)| field != "time_minutes")
+            .collect();
+        assert_eq!(
+            Todo::from_fields("2026-11-26", 1, &without_field)
+                .unwrap()
+                .time_minutes,
+            0
+        );
+
+        for raw in ["", "abc", "-5", "1.5"] {
+            let fields = vec![("time_minutes".to_string(), raw.to_string())];
+            assert_eq!(
+                Todo::from_fields("2026-11-26", 1, &fields)
+                    .unwrap()
+                    .time_minutes,
+                0,
+                "{raw}"
+            );
+        }
     }
 }

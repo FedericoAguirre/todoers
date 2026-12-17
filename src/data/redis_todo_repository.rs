@@ -290,6 +290,85 @@ impl TodoRepository for RedisTodoRepository {
         rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
         Ok(rows)
     }
+
+    /// One-time startup migration (017-01): write `time_minutes = 0` onto every
+    /// TODO hash that lacks the field, then set the marker key. Existing values
+    /// are never overwritten, so a crash before the marker only re-runs a
+    /// migration that is safe to repeat.
+    async fn backfill_minutes(&self) -> Result<(), String> {
+        const MARKER: &str = "todo:time_minutes:backfill";
+
+        let mut connection = self.connection.clone();
+        let marker_exists: i64 = redis::cmd("EXISTS")
+            .arg(MARKER)
+            .query_async(&mut connection)
+            .await
+            .map_err(|error| format!("failed to read time_minutes marker: {error}"))?;
+        if marker_exists != 0 {
+            return Ok(());
+        }
+
+        let pattern = "todo:*:priority:*";
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut cursor = 0_u64;
+        loop {
+            let mut connection = self.connection.clone();
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(pattern)
+                .arg("COUNT")
+                .arg(ALL_SCAN_COUNT)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| {
+                    format!("failed to scan TODOs for time_minutes backfill: {error}")
+                })?;
+            for key in found {
+                if is_valid_todo_key(&key) && seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+
+        let hashes = self
+            .fetch_hashes(&keys)
+            .await
+            .map_err(|error| format!("failed to read TODOs for time_minutes backfill: {error}"))?;
+
+        let mut missing: Vec<String> = Vec::new();
+        for (key, fields) in keys.iter().zip(hashes) {
+            let has_time = fields
+                .iter()
+                .any(|(field, value)| field == "time_minutes" && !value.trim().is_empty());
+            if !has_time {
+                missing.push(key.clone());
+            }
+        }
+
+        for chunk in missing.chunks(FETCH_BATCH) {
+            let mut pipe = redis::pipe();
+            for key in chunk {
+                pipe.cmd("HSET").arg(key).arg("time_minutes").arg("0");
+            }
+            pipe.query_async::<()>(&mut connection)
+                .await
+                .map_err(|error| format!("failed to backfill time_minutes: {error}"))?;
+        }
+
+        redis::cmd("SET")
+            .arg(MARKER)
+            .arg("1")
+            .query_async::<()>(&mut connection)
+            .await
+            .map_err(|error| format!("failed to set time_minutes marker: {error}"))?;
+        Ok(())
+    }
 }
 
 fn hgetall_pipeline(keys: &[String]) -> redis::Pipeline {
@@ -586,5 +665,171 @@ mod tests {
         repository.save_many(&[]).await.unwrap();
 
         assert!(repository.list_for_date(date).await.is_empty());
+    }
+
+    /// 017-01: `save` writes `time_minutes` and `list_for_date` reads it back;
+    /// missing fields still parse as zero.
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_time_minutes_round_trip_and_missing_field() {
+        let repository = live_repository().await;
+        let date = "2099-01-07";
+        repository.delete_for_date(date).await.unwrap();
+
+        let todo = Todo::new(date, "Timed", 1, false, "Work")
+            .unwrap()
+            .with_minutes(45);
+        repository.save(&todo).await.unwrap();
+        assert_eq!(repository.list_for_date(date).await[0].time_minutes, 45);
+
+        // A legacy-shaped hash without the field reads as 0.
+        let legacy = Todo::key_for(date, 2);
+        let mut connection = repository.connection.clone();
+        let _: () = redis::cmd("HSET")
+            .arg(&legacy)
+            .arg("date")
+            .arg(date)
+            .arg("todo")
+            .arg("Legacy")
+            .arg("priority")
+            .arg("2")
+            .arg("is_done")
+            .arg("false")
+            .arg("weekday")
+            .arg("3")
+            .arg("category")
+            .arg("Work")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        let rows = repository.list_for_date(date).await;
+        let legacy_row = rows.iter().find(|row| row.priority == 2).unwrap();
+        assert_eq!(legacy_row.time_minutes, 0);
+
+        repository.delete_for_date(date).await.unwrap();
+    }
+
+    /// 017-01: legacy hashes gain `time_minutes=0`, an existing value is kept,
+    /// the marker is set, and a second run does not touch the store.
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn live_backfill_minutes_backfills_legacy_hashes_once() {
+        let repository = live_repository().await;
+        let mut connection = repository.connection.clone();
+        let marker = "todo:time_minutes:backfill";
+        let _: () = redis::cmd("DEL")
+            .arg(marker)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+
+        let date = "2099-01-06";
+        repository.delete_for_date(date).await.unwrap();
+
+        // Legacy hash: no time_minutes field at all.
+        let legacy = Todo::key_for(date, 1);
+        let _: () = redis::cmd("HSET")
+            .arg(&legacy)
+            .arg("date")
+            .arg(date)
+            .arg("todo")
+            .arg("Legacy")
+            .arg("priority")
+            .arg("1")
+            .arg("is_done")
+            .arg("false")
+            .arg("weekday")
+            .arg("3")
+            .arg("category")
+            .arg("Work")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        // Already-migrated hash: a non-zero value must survive.
+        let kept = Todo::key_for(date, 2);
+        let _: () = redis::cmd("HSET")
+            .arg(&kept)
+            .arg("date")
+            .arg(date)
+            .arg("todo")
+            .arg("Kept")
+            .arg("priority")
+            .arg("2")
+            .arg("is_done")
+            .arg("false")
+            .arg("weekday")
+            .arg("3")
+            .arg("category")
+            .arg("Work")
+            .arg("time_minutes")
+            .arg("45")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+
+        repository.backfill_minutes().await.unwrap();
+
+        let legacy_fields: Vec<(String, String)> = redis::cmd("HGETALL")
+            .arg(&legacy)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        let legacy_minutes = legacy_fields
+            .iter()
+            .find(|(field, _)| field == "time_minutes")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(legacy_minutes, Some("0"));
+
+        let kept_fields: Vec<(String, String)> = redis::cmd("HGETALL")
+            .arg(&kept)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        let kept_minutes = kept_fields
+            .iter()
+            .find(|(field, _)| field == "time_minutes")
+            .map(|(_, value)| value.as_str());
+        assert_eq!(kept_minutes, Some("45"));
+
+        let marker_exists: i64 = redis::cmd("EXISTS")
+            .arg(marker)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert_eq!(marker_exists, 1);
+
+        // Second run is a no-op even if a new legacy-shaped hash appears.
+        let late = Todo::key_for(date, 3);
+        let _: () = redis::cmd("HSET")
+            .arg(&late)
+            .arg("date")
+            .arg(date)
+            .arg("todo")
+            .arg("Late")
+            .arg("priority")
+            .arg("3")
+            .arg("is_done")
+            .arg("false")
+            .arg("weekday")
+            .arg("3")
+            .arg("category")
+            .arg("Work")
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        repository.backfill_minutes().await.unwrap();
+        let late_fields: Vec<(String, String)> = redis::cmd("HGETALL")
+            .arg(&late)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
+        assert!(!late_fields.iter().any(|(field, _)| field == "time_minutes"));
+
+        repository.delete_for_date(date).await.unwrap();
+        let _: () = redis::cmd("DEL")
+            .arg(marker)
+            .query_async(&mut connection)
+            .await
+            .unwrap();
     }
 }

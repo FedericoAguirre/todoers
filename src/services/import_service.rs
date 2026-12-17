@@ -655,6 +655,20 @@ mod tests {
         assert!(categories.contains("Salud").await);
     }
 
+    /// 017-01: imported TODOs always start at zero minutes.
+    #[tokio::test]
+    async fn imported_todos_start_at_zero_minutes() {
+        let todos = MemoryTodoRepository::default();
+        let categories = MemoryCategoryRepository::default();
+        import_files(&todos, &categories, &[file("july.md", SAMPLE)])
+            .await
+            .unwrap();
+
+        let imported = todos.list_for_date("2025-07-01").await;
+        assert_eq!(imported.len(), 6);
+        assert!(imported.iter().all(|todo| todo.time_minutes == 0));
+    }
+
     #[tokio::test]
     async fn a_rejected_file_writes_nothing() {
         let todos = MemoryTodoRepository::default();

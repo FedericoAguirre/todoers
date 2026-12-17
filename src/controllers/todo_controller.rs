@@ -22,9 +22,12 @@ fn row_from(todos: &[Todo], date: &str, priority: u32) -> Todo {
         .unwrap_or_default();
     let description = existing.map(|todo| todo.todo.clone()).unwrap_or_default();
     let done = existing.map(|todo| todo.is_done).unwrap_or(false);
-    Todo::new(date, &description, priority, done, &category).unwrap_or_else(|_| {
-        Todo::new("1970-01-01", "", priority, false, "").expect("fallback date is valid")
-    })
+    let minutes = existing.map(|todo| todo.time_minutes).unwrap_or(0);
+    Todo::new(date, &description, priority, done, &category)
+        .map(|todo| todo.with_minutes(minutes))
+        .unwrap_or_else(|_| {
+            Todo::new("1970-01-01", "", priority, false, "").expect("fallback date is valid")
+        })
 }
 
 fn valid_date(date: &str) -> bool {
@@ -121,15 +124,77 @@ pub async fn done(
     }
 }
 
+/// Parse the minutes field (017-02): empty means `0`; anything else must be a
+/// whole number within `0..=MAX_TIME_MINUTES`. Returns `None` when invalid.
+fn parse_minutes_input(raw: Option<&str>) -> Option<u32> {
+    let raw = raw.unwrap_or("").trim();
+    if raw.is_empty() {
+        return Some(0);
+    }
+    raw.parse::<u32>()
+        .ok()
+        .filter(|value| *value <= crate::models::todo::MAX_TIME_MINUTES)
+}
+
+pub async fn minutes(
+    State(state): State<AppState>,
+    Path((date, priority)): Path<(String, u32)>,
+    body: Bytes,
+) -> Response {
+    if !valid_date(&date) {
+        return (StatusCode::BAD_REQUEST, "Invalid date").into_response();
+    }
+    let form = parse_form(&body);
+    let raw = field_for(&form, "time_minutes", priority, "time_minutes");
+    let mut todos = state.todos.list_for_date(&date).await;
+    let index = todos.iter().position(|todo| todo.priority == priority);
+    let previous = index
+        .map(|position| todos[position].time_minutes)
+        .unwrap_or(0);
+    let description = index
+        .map(|position| todos[position].todo.clone())
+        .unwrap_or_default();
+
+    let Some(value) = parse_minutes_input(raw) else {
+        let cell = todo_row_view::minutes_fragment(&date, priority, previous, &description);
+        let status = todo_row_view::status_fragment("Enter whole minutes between 0 and 10080").0;
+        return Html(format!("{cell}{status}")).into_response();
+    };
+
+    // Changing a placeholder row to 0 creates no data; leave it untouched.
+    if index.is_none() && value == 0 {
+        let cell = todo_row_view::minutes_fragment(&date, priority, 0, "");
+        return Html(cell).into_response();
+    }
+
+    let mut todo = row_from(&todos, &date, priority);
+    todo.date = date.to_string();
+    todo.priority = priority;
+    todo.time_minutes = value;
+    let description = todo.todo.clone();
+    match state.todos.save(&todo).await {
+        Ok(()) => {
+            match index {
+                Some(position) => todos[position] = todo,
+                None => todos.push(todo),
+            }
+            let cell = todo_row_view::minutes_fragment(&date, priority, value, &description);
+            let status = todo_row_view::status_fragment("Saved").0;
+            let gadget = progress_fragment(&date, &todos);
+            Html(format!("{cell}{status}{gadget}")).into_response()
+        }
+        Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     use super::*;
     use crate::data::error::RepositoryError;
     use crate::data::memory_repository::{MemoryCategoryRepository, MemoryTodoRepository};
     use crate::data::traits::{CategoryRepository, TodoRepository};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn state_with(todos: Arc<MemoryTodoRepository>) -> AppState {
         AppState {
@@ -496,6 +561,193 @@ mod tests {
         assert!(body.contains("id=\"progress-gadget-body\""));
         assert!(body.contains("aria-label=\"0 percent complete\""));
         assert_eq!(counting.set_done_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.get_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn minutes_saves_a_valid_value_and_returns_the_cell_and_gadget() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = minutes(
+            State(state_with(todos.clone())),
+            Path(("2026-11-26".to_string(), 1)),
+            Bytes::from_static(b"time_minutes-1=45"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(body.contains("id=\"minutes-todo-20261126-1\""));
+        assert!(body.contains("value=\"45\""));
+        assert!(body.contains("hx-swap-oob=\"true\""));
+        assert!(body.contains("id=\"progress-gadget-body\""));
+        assert_eq!(todos.get("2026-11-26", 1).await.unwrap().time_minutes, 45);
+    }
+
+    #[tokio::test]
+    async fn minutes_empty_and_zero_store_zero() {
+        for raw in ["time_minutes-1=", "time_minutes-1=0"] {
+            let todos = Arc::new(MemoryTodoRepository::default());
+            todos
+                .save(
+                    &Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+                        .unwrap()
+                        .with_minutes(30),
+                )
+                .await
+                .unwrap();
+
+            let response = minutes(
+                State(state_with(todos.clone())),
+                Path(("2026-11-26".to_string(), 1)),
+                Bytes::from(raw),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(body_text(response).await.contains("value=\"0\""));
+            assert_eq!(todos.get("2026-11-26", 1).await.unwrap().time_minutes, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn minutes_rejects_each_invalid_class_and_keeps_the_previous_value() {
+        for raw in [
+            "time_minutes-1=-5",
+            "time_minutes-1=1.5",
+            "time_minutes-1=abc",
+            "time_minutes-1=10081",
+        ] {
+            let todos = Arc::new(MemoryTodoRepository::default());
+            todos
+                .save(
+                    &Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+                        .unwrap()
+                        .with_minutes(30),
+                )
+                .await
+                .unwrap();
+
+            let response = minutes(
+                State(state_with(todos.clone())),
+                Path(("2026-11-26".to_string(), 1)),
+                Bytes::from(raw),
+            )
+            .await;
+
+            assert_eq!(response.status(), StatusCode::OK, "{raw}");
+            let body = body_text(response).await;
+            assert!(body.contains("value=\"30\""), "{raw}");
+            assert!(
+                body.contains("Enter whole minutes between 0 and 10080"),
+                "{raw}"
+            );
+            assert_eq!(
+                todos.get("2026-11-26", 1).await.unwrap().time_minutes,
+                30,
+                "{raw}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn minutes_preserve_description_category_and_done_state() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, true, "Work").unwrap())
+            .await
+            .unwrap();
+
+        let response = minutes(
+            State(state_with(todos.clone())),
+            Path(("2026-11-26".to_string(), 1)),
+            Bytes::from_static(b"time_minutes-1=20"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let stored = todos.get("2026-11-26", 1).await.unwrap();
+        assert_eq!(stored.time_minutes, 20);
+        assert_eq!(stored.todo, "Buy supplies");
+        assert_eq!(stored.category, "Work");
+        assert!(stored.is_done);
+    }
+
+    #[tokio::test]
+    async fn toggling_done_preserves_minutes() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(
+                &Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+                    .unwrap()
+                    .with_minutes(45),
+            )
+            .await
+            .unwrap();
+
+        let response = done(
+            State(state_with(todos.clone())),
+            Path(("2026-11-26".to_string(), 1)),
+            Bytes::from_static(b"is_done=on"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let stored = todos.get("2026-11-26", 1).await.unwrap();
+        assert!(stored.is_done);
+        assert_eq!(stored.time_minutes, 45);
+    }
+
+    #[tokio::test]
+    async fn a_description_edit_preserves_minutes() {
+        let todos = Arc::new(MemoryTodoRepository::default());
+        todos
+            .save(
+                &Todo::new("2026-11-26", "Old", 1, false, "")
+                    .unwrap()
+                    .with_minutes(45),
+            )
+            .await
+            .unwrap();
+
+        let response = description(
+            State(state_with(todos.clone())),
+            Path(("2026-11-26".to_string(), 1)),
+            Bytes::from_static(b"todo=New"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let stored = todos.get("2026-11-26", 1).await.unwrap();
+        assert_eq!(stored.todo, "New");
+        assert_eq!(stored.time_minutes, 45);
+    }
+
+    /// 015-02 pattern: a minutes edit reads the day once, writes once, and
+    /// never issues an existence `get`.
+    #[tokio::test]
+    async fn minutes_edit_reads_the_day_once_and_writes_once() {
+        let counting = CountingTodoRepository::default();
+        counting
+            .inner
+            .save(&Todo::new("2026-11-26", "Buy supplies", 1, false, "").unwrap())
+            .await
+            .unwrap();
+
+        let response = minutes(
+            State(counting_state(counting.clone())),
+            Path(("2026-11-26".to_string(), 1)),
+            Bytes::from_static(b"time_minutes-1=15"),
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(counting.list_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(counting.save_calls.load(Ordering::SeqCst), 1);
         assert_eq!(counting.get_calls.load(Ordering::SeqCst), 0);
     }
 }

@@ -100,7 +100,8 @@ body {
   border-radius: var(--radius); padding: 1rem; }
 .todo-list { list-style: none; margin: 0; padding: 0; }.todo-row {
   display: grid;
-  grid-template-columns: 2.5rem minmax(0, 1fr) 10rem 2rem;
+  grid-template-columns: 2.5rem minmax(0, 1fr) 10rem 2rem auto;
+  grid-template-areas: "prio main cat done minutes";
   gap: var(--space);
   align-items: center;
   padding: 0.5rem 0;
@@ -117,7 +118,29 @@ body {
   font: inherit;
 }
 .todo-row input[type="checkbox"] { width: 1.25rem; height: 1.25rem; accent-color: var(--color-accent); }
+.row-main { grid-area: main; }
+.row-category { grid-area: cat; }
+.row-check, .row-minutes { display: inline-flex; align-items: center; gap: 0.3rem; }
+.row-check { grid-area: done; }
+.row-minutes { grid-area: minutes; }
+.minutes-input {
+  width: 5.5rem;
+  padding: 0.5rem 0.4rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+/* Hide number spinners when they crowd the row; arrow keys still adjust. */
+.minutes-input::-webkit-outer-spin-button,
+.minutes-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.minutes-input { -moz-appearance: textfield; appearance: textfield; }
+.minutes-unit { color: var(--color-muted); font-size: 0.8rem; }
 .priority-badge {
+  grid-area: prio;
   text-align: center; font-variant-numeric: tabular-nums;
   color: var(--color-muted); font-weight: 600;
 }
@@ -227,8 +250,14 @@ body {
 }
 
 @media (max-width: 640px) {
-  .todo-row { grid-template-columns: 2.5rem minmax(0, 1fr) 2rem; }
-  .todo-row .row-category { grid-column: 2 / -1; }
+  .todo-row {
+    grid-template-columns: 2.5rem minmax(0, 1fr);
+    grid-template-areas:
+      "prio main"
+      "prio cat"
+      "prio done"
+      "prio minutes";
+  }
   .nav-list { gap: 0; }
   .nav-link { padding: 0.75rem 0.6rem; }
   .category-section form { align-items: stretch; }
