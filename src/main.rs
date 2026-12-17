@@ -15,9 +15,9 @@ use axum::{
 use tower_http::compression::CompressionLayer;
 
 use crate::data::{
-    AppState, cached_todo_repository::CachedTodoRepository,
-    redis_category_repository::RedisCategoryRepository, redis_client,
-    redis_todo_repository::RedisTodoRepository, traits::TodoRepository,
+    AppState, cached_todo_repository::CachedTodoRepository, change_log::RedisChangeLog,
+    change_log_repository::ChangeLogRepository, redis_category_repository::RedisCategoryRepository,
+    redis_client, redis_todo_repository::RedisTodoRepository, traits::TodoRepository,
 };
 
 async fn health() -> &'static str {
@@ -60,6 +60,14 @@ fn app_router(state: AppState) -> Router {
             "/api/import",
             post(controllers::import_controller::api)
                 .layer(DefaultBodyLimit::max(10 * 1024 * 1024)),
+        )
+        .route(
+            "/api/todos/history/{id}",
+            get(controllers::history_controller::todo_history),
+        )
+        .route(
+            "/api/reports/cycle-times",
+            get(controllers::history_controller::cycle_times),
         )
         .route(
             "/todos/{date}/{priority}/description",
@@ -105,18 +113,28 @@ async fn main() {
         .expect("failed to seed category catalog");
 
     // Reports, the trend SVG and the CSV export share one cached history
-    // read; every successful TODO write invalidates it (015-06).
+    // read; every successful TODO write invalidates it (015-06). Decorator
+    // order is binding (018-03): the cache wraps the CDC decorator, which
+    // wraps the Redis repository, so a failed CDC write never invalidates
+    // the cache and invalidation observes only recorded writes.
+    let redis_todos: Arc<dyn TodoRepository> =
+        Arc::new(RedisTodoRepository::new(connection.clone()));
+    let change_log = Arc::new(RedisChangeLog::new(connection.clone()));
     let todos = Arc::new(CachedTodoRepository::new(Arc::new(
-        RedisTodoRepository::new(connection.clone()),
+        ChangeLogRepository::new(redis_todos, change_log),
     )));
 
-    // One-time startup migration (017-01): every pre-existing TODO hash gains
-    // `time_minutes = 0`, guarded by `todo:time_minutes:backfill`. Reads also
-    // tolerate a missing field, so a failed migration only delays the explicit
-    // stored value; it never blocks serving.
-    if let Err(error) = todos.backfill_minutes().await {
-        eprintln!("time_minutes backfill skipped: {error}");
-    }
+    // Startup order is binding (018-04): the 017 minutes backfill runs first,
+    // then the CDC baseline. Both are fatal on failure so the server never
+    // starts half-migrated or with a baseline that fabricated durations.
+    todos
+        .backfill_minutes()
+        .await
+        .expect("failed to backfill time_minutes");
+    todos
+        .backfill_baseline()
+        .await
+        .expect("failed to run CDC baseline migration");
 
     let state = AppState {
         todos,
@@ -179,6 +197,134 @@ mod tests {
             .parse()
             .unwrap();
         (status, head.to_string(), body.to_string())
+    }
+
+    /// Minimal HTTP/1.1 request with a form body for route-level CDC tests.
+    async fn send_form(address: &str, method: &str, path: &str, body: &str) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = head
+            .lines()
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        (status, body.to_string())
+    }
+
+    /// Full CDC stack on the memory backend, exercised through the router.
+    async fn spawn_cdc_app() -> (String, Arc<crate::data::change_log::MemoryChangeLog>) {
+        let memory = Arc::new(MemoryTodoRepository::default());
+        let log = Arc::new(crate::data::change_log::MemoryChangeLog::new(
+            memory.clone(),
+        ));
+        let cdc = Arc::new(
+            crate::data::change_log_repository::ChangeLogRepository::new(memory, log.clone()),
+        );
+        let state = AppState {
+            todos: Arc::new(crate::data::cached_todo_repository::CachedTodoRepository::new(cdc)),
+            categories: Arc::new(MemoryCategoryRepository::default()),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app_router(state)).await.unwrap();
+        });
+        (address.to_string(), log)
+    }
+
+    /// 018-03/018-05/018-06: a full lifecycle through the real routes produces
+    /// the expected event sequence and the read endpoints report it.
+    #[tokio::test]
+    async fn cdc_lifecycle_through_routes_feeds_history_and_cycle_times() {
+        let (address, log) = spawn_cdc_app().await;
+        let today = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+
+        let (status, _) = send_form(
+            &address,
+            "PATCH",
+            &format!("/todos/{today}/1/description"),
+            "todo-1=Write+specs",
+        )
+        .await;
+        assert_eq!(status, 200);
+        let (status, _) = send_form(
+            &address,
+            "PATCH",
+            &format!("/todos/{today}/1/minutes"),
+            "time_minutes-1=45",
+        )
+        .await;
+        assert_eq!(status, 200);
+        for done in ["true", "false", "true"] {
+            let (status, _) = send_form(
+                &address,
+                "PATCH",
+                &format!("/todos/{today}/1/done"),
+                &format!("is_done-1={done}"),
+            )
+            .await;
+            assert_eq!(status, 200);
+        }
+        let (status, _) = send_form(
+            &address,
+            "POST",
+            "/todos/clone",
+            &format!("source={today}&target=2099-01-02"),
+        )
+        .await;
+        assert!((200..400).contains(&status), "clone status {status}");
+
+        // Event stream: create, minutes update, complete, reopen, complete,
+        // then the clone (new id, cloned_from source, zero minutes).
+        let events = log.events();
+        let first_events: Vec<&crate::data::change_event::ChangeEvent> =
+            events.iter().filter(|event| event.todo_id == 1).collect();
+        let ops: Vec<&str> = first_events.iter().map(|event| event.op.as_str()).collect();
+        assert_eq!(
+            ops,
+            vec!["created", "updated", "completed", "reopened", "completed"]
+        );
+        assert_eq!(first_events[1].time_minutes, 45);
+        assert!(first_events.iter().all(|event| event.todo_id == 1));
+        let clone_event = events.last().unwrap();
+        assert_eq!(clone_event.op.as_str(), "created");
+        assert_eq!(clone_event.source.as_str(), "clone");
+        assert_eq!(clone_event.cloned_from, Some(1));
+        assert_eq!(clone_event.time_minutes, 0);
+
+        let (status, _headers, history) = get(&address, "/api/todos/history/1").await;
+        assert_eq!(status, 200);
+        assert!(history.contains("\"reported_minutes\":45"));
+        assert!(history.contains("\"reopenings\":1"));
+        assert!(history.contains("\"deleted\":false"));
+
+        let (status, _headers, aggregate) = get(
+            &address,
+            &format!("/api/reports/cycle-times?from={today}&to={today}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(aggregate.contains("\"count\":1"));
+        assert!(aggregate.contains("\"total_reported_minutes\":45"));
+        assert!(aggregate.contains("\"median_reported_minutes\":45"));
+
+        let (status, _headers, unknown) = get(&address, "/api/todos/history/999").await;
+        assert_eq!(status, 404);
+        assert!(unknown.contains("\"error\""));
     }
 
     /// Minimal HTTP/1.0 GET returning raw bytes. HTTP/1.0 avoids chunked

@@ -13,7 +13,46 @@ use crate::models::todo::{MAX_TIME_MINUTES, Todo};
 pub struct MemoryTodoRepository {
     rows: Arc<Mutex<HashMap<String, Todo>>>,
     added_sequence: Arc<Mutex<HashMap<String, u32>>>,
+    id_sequence: Arc<Mutex<u64>>,
     backfilled: Arc<Mutex<bool>>,
+}
+
+impl MemoryTodoRepository {
+    /// Apply a low-level data mutation (used by the CDC decorator's in-memory
+    /// event writer in tests) with no CDC logic of its own.
+    #[cfg(test)]
+    pub fn apply_mutation(&self, mutation: &super::change_log::DataMutation) {
+        let mut rows = self.rows.lock().unwrap();
+        for key in &mutation.deletes {
+            rows.remove(key);
+        }
+        for (key, fields) in &mutation.hsets {
+            let Some((date, priority)) = parse_memory_key(key) else {
+                continue;
+            };
+            if let Some(todo) = Todo::from_fields(&date, priority, fields) {
+                rows.insert(key.clone(), todo);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn parse_memory_key(key: &str) -> Option<(String, u32)> {
+    let mut parts = key.split(':');
+    if parts.next()? != "todo" {
+        return None;
+    }
+    let compact = parts.next()?;
+    if parts.next()? != "priority" {
+        return None;
+    }
+    let priority: u32 = parts.next()?.parse().ok()?;
+    if compact.len() != 8 || !compact.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let date = format!("{}-{}-{}", &compact[0..4], &compact[4..6], &compact[6..8]);
+    Some((date, priority))
 }
 
 #[async_trait]
@@ -40,16 +79,49 @@ impl TodoRepository for MemoryTodoRepository {
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
-        self.rows.lock().unwrap().insert(todo.key(), todo.clone());
+        let mut stored = todo.clone();
+        stored.version = 1;
+        if stored.id.is_none() {
+            let exists = self.rows.lock().unwrap().contains_key(&stored.key());
+            if !exists {
+                stored.id = self.allocate_ids(1).await?.first().copied();
+            }
+        }
+        self.rows.lock().unwrap().insert(stored.key(), stored);
         Ok(())
     }
 
-    /// Loops over `save` so tests behave identically to the one-by-one path.
+    /// Bulk write allocating one contiguous id block for all new TODOs.
     async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
+        if todos.is_empty() {
+            return Ok(());
+        }
+        let missing = todos.iter().filter(|todo| todo.id.is_none()).count();
+        let allocated = self.allocate_ids(missing).await?;
+        let mut next_id = 0;
+        let mut rows = self.rows.lock().unwrap();
         for todo in todos {
-            self.save(todo).await?;
+            let mut stored = todo.clone();
+            stored.version = 1;
+            if stored.id.is_none() {
+                stored.id = Some(allocated[next_id]);
+                next_id += 1;
+            }
+            rows.insert(stored.key(), stored);
         }
         Ok(())
+    }
+
+    /// Mirror of the Redis `todo:id:seq` counter: contiguous, strictly
+    /// increasing ids allocated with a single operation per block (018-01).
+    async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut sequence = self.id_sequence.lock().unwrap();
+        let first = *sequence + 1;
+        *sequence += count as u64;
+        Ok((first..first + count as u64).collect())
     }
 
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
@@ -68,6 +140,7 @@ impl TodoRepository for MemoryTodoRepository {
             .get_mut(&key)
             .ok_or_else(|| "TODO not found".to_string())?;
         todo.is_done = done;
+        todo.version = 1;
         Ok(())
     }
 
@@ -90,6 +163,15 @@ impl TodoRepository for MemoryTodoRepository {
         let mut rows: Vec<Todo> = self.rows.lock().unwrap().values().cloned().collect();
         rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
         Ok(rows)
+    }
+
+    async fn list_all_raw(&self) -> Result<Vec<(String, Vec<(String, String)>)>, RepositoryError> {
+        let mut rows: Vec<Todo> = self.rows.lock().unwrap().values().cloned().collect();
+        rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
+        Ok(rows
+            .into_iter()
+            .map(|todo| (todo.key(), todo.to_fields()))
+            .collect())
     }
 
     /// The in-memory model cannot represent a missing field, so this only
@@ -197,7 +279,22 @@ mod tests {
             .collect();
         repository.save_many(&todos).await.unwrap();
 
-        assert_eq!(repository.list_for_date("2026-12-01").await, todos);
+        let stored = repository.list_for_date("2026-12-01").await;
+        assert_eq!(stored.len(), todos.len());
+        for (stored_todo, original) in stored.iter().zip(&todos) {
+            assert_eq!(stored_todo.todo, original.todo);
+            assert_eq!(stored_todo.priority, original.priority);
+            assert_eq!(stored_todo.is_done, original.is_done);
+            assert!(stored_todo.id.is_some());
+            assert_eq!(stored_todo.version, 1);
+        }
+        assert_eq!(
+            stored
+                .iter()
+                .map(|todo| todo.id.unwrap())
+                .collect::<Vec<_>>(),
+            vec![1, 2, 3]
+        );
     }
 
     #[tokio::test]

@@ -23,8 +23,14 @@ fn row_from(todos: &[Todo], date: &str, priority: u32) -> Todo {
     let description = existing.map(|todo| todo.todo.clone()).unwrap_or_default();
     let done = existing.map(|todo| todo.is_done).unwrap_or(false);
     let minutes = existing.map(|todo| todo.time_minutes).unwrap_or(0);
+    let id = existing.and_then(|todo| todo.id);
+    // Preserve the stable identity (018-01) when editing an existing row.
     Todo::new(date, &description, priority, done, &category)
-        .map(|todo| todo.with_minutes(minutes))
+        .map(|mut todo| {
+            todo = todo.with_minutes(minutes);
+            todo.id = id;
+            todo
+        })
         .unwrap_or_else(|_| {
             Todo::new("1970-01-01", "", priority, false, "").expect("fallback date is valid")
         })
