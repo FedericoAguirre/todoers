@@ -10,7 +10,9 @@ Decorator order in `main.rs` matters: `CachedTodoRepository` must wrap `ChangeLo
 
 ## Decision (binding)
 
-- Op classification by state diff, per the feature index: no prior TODO → `created`; `is_done` false→true → `completed`; true→false → `reopened`; other field change → `updated`; removal → `deleted`. A save whose after-state equals the before-state emits **no event** (autosave keystrokes that change nothing must not flood the history).
+- Op classification by state diff, per the feature index: no prior TODO → `created`; `is_done` false→true → `completed`; true→false → `reopened`; other field change — including a `time_minutes`-only edit — → `updated`; removal → `deleted`. A save whose after-state equals the before-state emits **no event** (autosave keystrokes that change nothing must not flood the history, and re-saving the same minutes is a no-op).
+- Before building the atomic unit, validate the after-state `time_minutes`: it must be a whole integer `0..=10080`. Missing or invalid values abort the write with the repository's error contract: no data change, no event, no cache invalidation. The existing minutes handler already rejects invalid user input; this is defense in depth so no other caller can bypass the guarantee.
+- Clone and import construct TODOs with `time_minutes = 0` per 017, so their `created` events carry `time_minutes=0`; the source day's minutes are never copied. Editing minutes on an existing TODO produces an `updated` event whose after-state carries the new value.
 - Intent that diffing cannot see — clone and import — travels through one new trait method with a default implementation:
 
   ```rust
@@ -35,8 +37,10 @@ As the user of todoers, I want every creation, edit, completion, reopening, clon
 
 ## Acceptance Criteria
 
-- With the decorator wired in `main.rs`, each of these produces exactly the specified events in `todo:changes`: add TODO (`created`, source `app`); edit description/category (`updated`); toggle done (`completed`, then `reopened` on untoggle); clone a day (one `created` per copy, source `clone`, `cloned_from` set); import a file (one `created` per imported TODO, source `import`); overwrite a day by import (`deleted` events for the replaced TODOs, then `created` for the new ones); delete a day (`deleted` per TODO).
-- A no-op save (identical fields) and a redundant `set_done` emit no event.
+- With the decorator wired in `main.rs`, each of these produces exactly the specified events in `todo:changes`: add TODO (`created`, source `app`); edit description/category (`updated`); edit `time_minutes` only (`updated`, with the new value in the after-state); toggle done (`completed`, then `reopened` on untoggle); clone a day (one `created` per copy, source `clone`, `cloned_from` set, `time_minutes=0`); import a file (one `created` per imported TODO, source `import`, `time_minutes=0`); overwrite a day by import (`deleted` events for the replaced TODOs, then `created` for the new ones); delete a day (`deleted` per TODO).
+- A no-op save (identical fields, including identical `time_minutes`) and a redundant `set_done` emit no event.
+- Every emitted event contains a valid `time_minutes` in `0..=10080`. A save attempting a missing or invalid value fails validation, leaves the data and stream untouched, and returns the repository error; no event is fabricated with `0` or a clamped value.
+- No event or TODO hash contains an `hours`, `minutes`, `duration`, `elapsed`, or `active_time` attribute alongside `time_minutes`.
 - If the atomic unit fails, the data is unchanged, no event exists, the error propagates to the caller exactly as a repository error does today, and the reports cache is not invalidated.
 - Reports, export, gadget, and all pages behave exactly as before; the only new observable is the stream growing.
 - Event `ts` values are non-decreasing in stream order for writes issued by the app.
@@ -47,19 +51,21 @@ As the user of todoers, I want every creation, edit, completion, reopening, clon
 - The read-before-write in the decorator is a deliberate trade: one extra `HGETALL` per write buys full after-state events and correct classification. The app is single-user and single-process, so the read/write race that would matter in a multi-writer system does not exist here; say so in a code comment so a future reader does not "fix" it into a transaction script.
 - Bulk paths (`save_many`, clone, import, `delete_for_date`) build one atomic unit per existing batch chunk, events included, preserving 015-05's round-trip discipline: no per-TODO round trips are reintroduced.
 - Classification lives in the decorator, not the service: services keep expressing intent through existing calls, and only clone/import learn one new tagged call. If a future op needs intent the diff cannot see (e.g. "postponed"), extend `ChangeSource`/tagging then, not now.
-- Update AGENTS.md in the same change: §3 gains the CDC rules (decorator order, op classification, no-op suppression, failure policy); §8 definition of done gains "writes go through the repository trait so CDC capture is not bypassed" if not already implied.
+- `time_minutes` validation belongs at the decorator boundary (and in `ChangeEvent` construction), not in a new parallel field. Document in code why a minutes-only change is `updated` and why a no-op minutes save is suppressed.
+- Update AGENTS.md in the same change: §3 gains the CDC rules (decorator order, op classification, no-op suppression, failure policy, `time_minutes` validation and no-duplicate-time-field rule); §8 definition of done gains "writes go through the repository trait so CDC capture is not bypassed" if not already implied.
 
 ## Tests
 
-- Decorator unit tests over the memory repository: every op classification, no-op suppression, redundant toggle, clone tagging with `cloned_from`, import tagging, delete-day fan-out, failure leaves data and stream untouched.
-- Handler-level test: create + toggle + clone through the real routes produces the expected event sequence.
+- Decorator unit tests over the memory repository: every op classification, a `time_minutes`-only edit produces `updated` with the new value, a no-op minutes save emits nothing, clone/import events carry `0`, no-op suppression, redundant toggle, clone tagging with `cloned_from`, import tagging, delete-day fan-out, invalid/missing minutes abort the atomic unit, failure leaves data and stream untouched.
+- Handler-level test: create + set minutes + toggle + clone through the real routes produces the expected event sequence, including `time_minutes` in each event.
 - Cache interaction test: a failed write through the full decorator stack does not invalidate the reports cache; a successful one does.
+- Assert no event contains `hours`, `minutes`, `duration`, `elapsed`, or `active_time`.
 - Full existing suite stays green.
 
 ## Verification
 
 - `cargo test`, `cargo fmt`, `cargo clippy` (no warnings).
-- Manual pass on macOS against Docker Redis: perform each operation above and read `todo:changes` with `redis-cli XRANGE`; confirm ops, sources, ids, and timestamps. Deploy to the Pi and repeat the happy path; confirm the stream exists in DB 0 and grows only on writes.
+- Manual pass on macOS against Docker Redis: perform each operation above and read `todo:changes` with `redis-cli XRANGE`; confirm ops, sources, ids, timestamps, and `time_minutes` (including `0` on clone/import and the edited value on an `updated` event). Deploy to the Pi and repeat the happy path; confirm the stream exists in DB 0 and grows only on writes.
 
 ## Implementation Instructions
 
