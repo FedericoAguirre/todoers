@@ -193,6 +193,10 @@ mod tests {
             self.inner.allocate_added_priority(date).await
         }
 
+        async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+            self.inner.allocate_ids(count).await
+        }
+
         async fn has_recorded(&self, date: &str) -> bool {
             self.has_recorded_calls.fetch_add(1, Ordering::SeqCst);
             self.inner.has_recorded(date).await

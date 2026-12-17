@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
+use super::change_event::{ChangeEvent, ChangeSource};
 use super::error::RepositoryError;
 use super::traits::TodoRepository;
 use crate::models::todo::Todo;
@@ -61,6 +62,22 @@ impl TodoRepository for CachedTodoRepository {
         result
     }
 
+    async fn save_many_tagged(
+        &self,
+        todos: &[Todo],
+        source: ChangeSource,
+        cloned_from: &[(u64, u64)],
+    ) -> Result<(), String> {
+        let result = self
+            .inner
+            .save_many_tagged(todos, source, cloned_from)
+            .await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
         let result = self.inner.delete_for_date(date).await;
         if result.is_ok() {
@@ -81,14 +98,34 @@ impl TodoRepository for CachedTodoRepository {
         self.inner.allocate_added_priority(date).await
     }
 
+    async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+        self.inner.allocate_ids(count).await
+    }
+
     async fn has_recorded(&self, date: &str) -> bool {
         self.inner.has_recorded(date).await
+    }
+
+    async fn list_changes(&self) -> Result<Vec<ChangeEvent>, RepositoryError> {
+        self.inner.list_changes().await
+    }
+
+    async fn list_all_raw(&self) -> Result<Vec<(String, Vec<(String, String)>)>, RepositoryError> {
+        self.inner.list_all_raw().await
     }
 
     /// Startup migration delegates to the wrapped store; a successful run may
     /// have written hashes, so the shared history cache is dropped.
     async fn backfill_minutes(&self) -> Result<(), String> {
         let result = self.inner.backfill_minutes().await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
+    async fn backfill_baseline(&self) -> Result<(), String> {
+        let result = self.inner.backfill_baseline().await;
         if result.is_ok() {
             self.invalidate();
         }
@@ -313,6 +350,49 @@ mod tests {
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh, again);
         assert_eq!(inner.list_all_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_cdc_write_does_not_invalidate_cache_and_successful_one_does() {
+        use crate::data::change_log::MemoryChangeLog;
+        use crate::data::change_log_repository::ChangeLogRepository;
+
+        let memory = Arc::new(MemoryTodoRepository::default());
+        memory
+            .save(&Todo::new("2026-12-03", "Seeded", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let log = Arc::new(MemoryChangeLog::new(memory.clone()));
+        let cdc = Arc::new(ChangeLogRepository::new(memory.clone(), log.clone()));
+        let cache = CachedTodoRepository::new(cdc);
+
+        let cached_first = cache.list_all().await.unwrap();
+        assert_eq!(cached_first.len(), 1);
+
+        // A failed CDC atomic unit returns an error before invalidation.
+        log.fail_next();
+        assert!(
+            cache
+                .save(&Todo::new("2026-12-03", "Failed", 2, false, "").unwrap())
+                .await
+                .is_err()
+        );
+        // Mutate the store behind the cache's back: a cached hit still shows
+        // one row, proving the failed write did not clear the cache.
+        memory
+            .save(&Todo::new("2026-12-03", "Bypass", 3, false, "").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(cache.list_all().await.unwrap().len(), 1);
+
+        // A successful write invalidates: the next read sees every stored row.
+        cache
+            .save(&Todo::new("2026-12-03", "Ok", 4, false, "").unwrap())
+            .await
+            .unwrap();
+        let fresh = cache.list_all().await.unwrap();
+        assert_eq!(fresh.len(), 3);
+        assert!(log.events().iter().any(|event| event.todo == "Ok"));
     }
 
     #[tokio::test]

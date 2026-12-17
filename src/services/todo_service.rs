@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 
+use crate::data::change_event::ChangeSource;
 use crate::data::traits::TodoRepository;
 use crate::models::todo::Todo;
 
@@ -79,15 +80,22 @@ pub async fn clone_day(
         .max()
         .unwrap_or(0);
 
+    // Allocate the whole block of new ids up front (one INCRBY) so the CDC
+    // layer can record `cloned_from` pairs while keeping the source ids intact.
+    let new_ids = repository
+        .allocate_ids(source_todos.len())
+        .await
+        .map_err(CloneError::Storage)?;
     let mut copies = Vec::with_capacity(source_todos.len());
-    for source_todo in source_todos {
+    let mut cloned_from: Vec<(u64, u64)> = Vec::new();
+    for (source_todo, new_id) in source_todos.into_iter().zip(new_ids) {
         let priority = if target_has_todos {
             highest_target_priority += 1;
             highest_target_priority
         } else {
             source_todo.priority
         };
-        let copy = Todo::new(
+        let mut copy = Todo::new(
             target,
             &source_todo.todo,
             priority,
@@ -95,12 +103,17 @@ pub async fn clone_day(
             &source_todo.category,
         )
         .map_err(|_| CloneError::InvalidDate)?;
+        copy.id = Some(new_id);
+        if let Some(source_id) = source_todo.id {
+            cloned_from.push((new_id, source_id));
+        }
         copies.push(copy);
     }
-    // One bulk write for the whole clone (015-05); a storage failure aborts
-    // the operation exactly as the one-by-one path did.
+    // One bulk write for the whole clone (015-05); tagged so CDC knows the
+    // source is `clone` and which new id came from which source id. A storage
+    // failure aborts the operation exactly as the one-by-one path did.
     repository
-        .save_many(&copies)
+        .save_many_tagged(&copies, ChangeSource::Clone, &cloned_from)
         .await
         .map_err(CloneError::Storage)?;
 
@@ -166,6 +179,10 @@ mod tests {
 
         async fn allocate_added_priority(&self, date: &str) -> u32 {
             self.inner.allocate_added_priority(date).await
+        }
+
+        async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+            self.inner.allocate_ids(count).await
         }
 
         async fn has_recorded(&self, date: &str) -> bool {

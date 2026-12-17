@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
 
+use crate::data::change_event::ChangeSource;
 use crate::data::traits::{CategoryRepository, TodoRepository};
 use crate::models::todo::Todo;
 
@@ -179,7 +180,12 @@ async fn import_one(
             // whole import; the pipeline is not atomic, so the failing date
             // may hold part of its keys and only fully written dates are
             // counted below.
-            if let Err(error) = todos.save_many(day_todos).await {
+            // Tagged so CDC records `source=import`; the decorator allocates
+            // fresh ids and zero minutes (017) on the imported copies.
+            if let Err(error) = todos
+                .save_many_tagged(day_todos, ChangeSource::Import, &[])
+                .await
+            {
                 errors.push(format!("{date}: {error}"));
                 break 'dates;
             }
@@ -473,6 +479,10 @@ mod tests {
 
         async fn allocate_added_priority(&self, date: &str) -> u32 {
             self.inner.allocate_added_priority(date).await
+        }
+
+        async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+            self.inner.allocate_ids(count).await
         }
 
         async fn has_recorded(&self, date: &str) -> bool {

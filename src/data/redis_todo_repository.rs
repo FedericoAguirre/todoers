@@ -33,6 +33,37 @@ impl RedisTodoRepository {
             .unwrap_or_default()
     }
 
+    /// Scan every TODO slot key once (`SCAN`, never `KEYS`), deduplicated and
+    /// validated. Backend failures surface as `RepositoryError`.
+    async fn scan_all_todo_keys(&self) -> Result<Vec<String>, RepositoryError> {
+        let pattern = "todo:*:priority:*";
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut cursor = 0_u64;
+        loop {
+            let mut connection = self.connection.clone();
+            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(pattern)
+                .arg("COUNT")
+                .arg(ALL_SCAN_COUNT)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| RepositoryError::Backend(error.to_string()))?;
+            for key in found {
+                if is_valid_todo_key(&key) && seen.insert(key.clone()) {
+                    keys.push(key);
+                }
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        Ok(keys)
+    }
+
     /// Fetch many hashes with one pipelined `HGETALL` round trip per batch.
     ///
     /// Shared by `list_for_date` and `list_all` so every multi-hash read keeps
@@ -108,9 +139,25 @@ impl TodoRepository for RedisTodoRepository {
     }
 
     async fn save(&self, todo: &Todo) -> Result<(), String> {
+        let mut stored = todo.clone();
+        stored.version = 1;
+        if stored.id.is_none() {
+            // A fresh slot gets a new id; an existing legacy hash (no id yet)
+            // is not assigned one here — the 018-04 baseline owns that.
+            let mut connection = self.connection.clone();
+            let exists: i64 = redis::cmd("EXISTS")
+                .arg(stored.key())
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to check TODO existence: {error}"))?;
+            if exists == 0 {
+                let ids = self.allocate_ids(1).await?;
+                stored.id = ids.first().copied();
+            }
+        }
         let mut command = redis::cmd("HSET");
-        command.arg(todo.key());
-        for (field, value) in todo.to_fields() {
+        command.arg(stored.key());
+        for (field, value) in stored.to_fields() {
             command.arg(field).arg(value);
         }
         let mut connection = self.connection.clone();
@@ -125,13 +172,34 @@ impl TodoRepository for RedisTodoRepository {
     ///
     /// A pipeline is not atomic: a failed batch may have written part of its
     /// keys before the error surfaced. The error propagates so callers keep
-    /// their abort-on-first-error behaviour.
+    /// their abort-on-first-error behaviour. New TODOs receive one contiguous
+    /// id block via a single `INCRBY` (018-01), never one counter call each.
     async fn save_many(&self, todos: &[Todo]) -> Result<(), String> {
         if todos.is_empty() {
             return Ok(());
         }
+        let missing = todos.iter().filter(|todo| todo.id.is_none()).count();
+        let allocated = if missing == 0 {
+            Vec::new()
+        } else {
+            self.allocate_ids(missing).await?
+        };
+        let mut next_id = 0;
+        let stored: Vec<Todo> = todos
+            .iter()
+            .map(|todo| {
+                let mut clone = todo.clone();
+                clone.version = 1;
+                if clone.id.is_none() {
+                    clone.id = Some(allocated[next_id]);
+                    next_id += 1;
+                }
+                clone
+            })
+            .collect();
+
         let mut connection = self.connection.clone();
-        for chunk in todos.chunks(FETCH_BATCH) {
+        for chunk in stored.chunks(FETCH_BATCH) {
             let mut pipe = redis::pipe();
             for todo in chunk {
                 pipe.cmd("HSET").arg(todo.key());
@@ -144,6 +212,29 @@ impl TodoRepository for RedisTodoRepository {
                 .map_err(|error| format!("failed to save TODOs: {error}"))?;
         }
         Ok(())
+    }
+
+    async fn allocate_ids(&self, count: usize) -> Result<Vec<u64>, String> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut connection = self.connection.clone();
+        let first: u64 = if count == 1 {
+            redis::cmd("INCR")
+                .arg("todo:id:seq")
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to allocate TODO id: {error}"))?
+        } else {
+            let last: u64 = redis::cmd("INCRBY")
+                .arg("todo:id:seq")
+                .arg(count)
+                .query_async(&mut connection)
+                .await
+                .map_err(|error| format!("failed to allocate TODO ids: {error}"))?;
+            last + 1 - count as u64
+        };
+        Ok((first..first + count as u64).collect())
     }
 
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
@@ -196,6 +287,8 @@ impl TodoRepository for RedisTodoRepository {
             .arg(Todo::key_for(date, priority))
             .arg("is_done")
             .arg(done.to_string())
+            .arg("version")
+            .arg("1")
             .query_async::<()>(&mut connection)
             .await
             .map_err(|error| format!("failed to update done state: {error}"))
@@ -242,33 +335,7 @@ impl TodoRepository for RedisTodoRepository {
     }
 
     async fn list_all(&self) -> Result<Vec<Todo>, RepositoryError> {
-        let pattern = "todo:*:priority:*";
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut keys: Vec<String> = Vec::new();
-        let mut cursor = 0_u64;
-
-        loop {
-            let mut connection = self.connection.clone();
-            let (next, found): (u64, Vec<String>) = redis::cmd("SCAN")
-                .arg(cursor)
-                .arg("MATCH")
-                .arg(pattern)
-                .arg("COUNT")
-                .arg(ALL_SCAN_COUNT)
-                .query_async(&mut connection)
-                .await
-                .map_err(|error| RepositoryError::Backend(error.to_string()))?;
-            for key in found {
-                if is_valid_todo_key(&key) && seen.insert(key.clone()) {
-                    keys.push(key);
-                }
-            }
-            cursor = next;
-            if cursor == 0 {
-                break;
-            }
-        }
-
+        let keys = self.scan_all_todo_keys().await?;
         let hashes = self
             .fetch_hashes(&keys)
             .await
@@ -289,6 +356,23 @@ impl TodoRepository for RedisTodoRepository {
 
         rows.sort_by(|a, b| a.date.cmp(&b.date).then(a.priority.cmp(&b.priority)));
         Ok(rows)
+    }
+
+    async fn list_changes(&self) -> Result<Vec<super::change_event::ChangeEvent>, RepositoryError> {
+        super::change_log::read_stream(&self.connection).await
+    }
+
+    async fn list_all_raw(&self) -> Result<Vec<(String, Vec<(String, String)>)>, RepositoryError> {
+        let keys = self.scan_all_todo_keys().await?;
+        let hashes = self
+            .fetch_hashes(&keys)
+            .await
+            .map_err(|error| RepositoryError::Backend(error.to_string()))?;
+        Ok(keys
+            .into_iter()
+            .zip(hashes)
+            .filter(|(_, fields)| !fields.is_empty())
+            .collect())
     }
 
     /// One-time startup migration (017-01): write `time_minutes = 0` onto every
@@ -649,7 +733,22 @@ mod tests {
         let bulk = repository.list_for_date(date).await;
 
         assert_eq!(bulk.len(), FETCH_BATCH + 1);
-        assert_eq!(bulk, one_by_one);
+        // Ids are freshly allocated on each entry (018-01), so compare every
+        // other field and check the bulk block is contiguous.
+        for (bulk_todo, single) in bulk.iter().zip(&one_by_one) {
+            assert_eq!(bulk_todo.date, single.date);
+            assert_eq!(bulk_todo.todo, single.todo);
+            assert_eq!(bulk_todo.priority, single.priority);
+            assert_eq!(bulk_todo.is_done, single.is_done);
+            assert_eq!(bulk_todo.weekday, single.weekday);
+            assert_eq!(bulk_todo.category, single.category);
+            assert_eq!(bulk_todo.time_minutes, single.time_minutes);
+            assert_eq!(bulk_todo.version, 1);
+        }
+        let bulk_ids: Vec<u64> = bulk.iter().map(|todo| todo.id.unwrap()).collect();
+        for pair in bulk_ids.windows(2) {
+            assert_eq!(pair[1], pair[0] + 1);
+        }
 
         repository.delete_for_date(date).await.unwrap();
     }

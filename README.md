@@ -279,7 +279,53 @@ curl -OJ 'http://localhost:3000/api/todos/export?start=2026-12-01&end=2026-12-05
 
 A missing `end` defaults to today; a missing `start`, an invalid date, or a range whose start is after its end returns `400` with `{"error":"missing_start"}`, `{"error":"invalid_date"}` or `{"error":"inverted_range"}`. When the range has no TODOs the API returns `404` with `{"error":"no_todos_in_range"}` (the web page shows a notice instead of a file). A store failure returns `503` with `{"error":"store_unavailable"}` on the API and a retry page on the web route. There is no limit on the length of the range.
 
-The CSV has one header row, `key,date,weekday,priority,description,category,is_done`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
+The CSV has one header row, `key,date,weekday,priority,description,category,is_done,time_minutes`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
+
+## Change history (CDC)
+
+Every TODO write records a change event in the Redis Stream `todo:changes`, atomically with the data write (`MULTI`/`EXEC`, one unit per 256-TODO batch). The store is single-user and single-process: CDC capture happens in the data layer (`ChangeLogRepository` wrapping `RedisTodoRepository`, wrapped by `CachedTodoRepository`), so controllers, services, clone, and import are captured automatically. Features 017 and 018 are additive; pages, reports, gadget, and CSV export keep their existing output (the CSV header still ends with `time_minutes`).
+
+### Identity and schema version
+
+- Every TODO hash carries `id` (stable integer allocated from the counter `todo:id:seq` with `INCR`/`INCRBY`; never changes for the life of the TODO) and `version` (schema version, always written as `1`; legacy hashes without the fields read as `id = None`, `version = 0`).
+- A clone is a new TODO with a new id and `cloned_from` pointing at the source id; import allocates fresh ids and retires overwritten ones.
+- Event schema v1 uses flat stream fields (no JSON payload): `v` (`1`), `ts` (server UTC epoch milliseconds), `op` (`created`, `updated`, `completed`, `reopened`, `deleted`, `baseline`), `todo_id`, `date`, `priority`, `todo`, `category`, `is_done`, `time_minutes`, `cloned_from` (empty unless clone-created), and `source` (`app`, `clone`, `import`). Events store the full after-state; the before-state is the previous event for the same `todo_id`, and `deleted` events carry the last known state.
+- Ops are classified by state diff: no prior row → `created`; `is_done` false → true → `completed`; true → false → `reopened`; any other change (including a `time_minutes`-only edit) → `updated`; removal → `deleted`. No-op saves and redundant toggles emit nothing.
+
+### `time_minutes` contract
+
+`time_minutes` is the canonical self-reported whole-minute duration from feature 017 and the only time-tracking field in the system. Every hash and every event carries it; event parsing and construction require a base-10 whole integer in `0..=10080` and reject missing, negative, fractional, non-numeric, or over-cap values (never clamping or defaulting to `0`). The TODO read path keeps its tolerant legacy behavior (missing → `0`). The CDC read model exposes it per event and as `reported_minutes` (from the completion event); wall-clock metrics (`lead_time`, `active_time`, `lateness`) are derived from timestamps and are never labeled as self-reported effort. No `hours`, `minutes`, `duration`, `elapsed`, or `active_time` field exists on a TODO hash or event.
+
+### Baseline
+
+Pre-existing TODOs have no known creation time. At startup, after the 017 `time_minutes` backfill, the one-time baseline migration (guarded by the marker `todo:changes:baseline`) assigns missing ids and `version = 1` (existing ids are kept), copies each TODO's current state including `time_minutes`, and appends one `baseline` event per existing TODO with `ts = migration time` and `source = app`. The marker is set last; a crash re-runs the migration safely and consumers deduplicate duplicate baselines by first occurrence. Baseline origin is never presented as creation time: cycle-time aggregates exclude baseline-origin tasks from lead/active times and report a separate `baseline_origin` count. A hash without a valid `time_minutes` fails baseline and aborts startup.
+
+### Inspecting history
+
+```bash
+# Raw stream in Redis (Database 1 in development, 0 on the Pi)
+redis-cli -n 1 XLEN todo:changes
+redis-cli -n 1 XRANGE todo:changes - + COUNT 20
+redis-cli -n 1 GET todo:changes:baseline
+redis-cli -n 1 GET todo:id:seq
+```
+
+JSON endpoints read the stream (`XRANGE todo:changes - +`, strict validation, no secondary index in v1):
+
+```bash
+curl http://localhost:3000/api/todos/history/1
+curl 'http://localhost:3000/api/reports/cycle-times?from=2026-12-01&to=2026-12-16'
+```
+
+`GET /api/todos/history/{id}` returns the ordered events with changed-field diffs, the current after-state (with `deleted` status and last `time_minutes`), and metrics (`lead_time_ms`, `active_time_ms`, `reopenings`, `lateness_ms`, `reported_minutes`, `baseline_origin`). Unknown ids return `404 {"error":"history_not_found"}`. `GET /api/reports/cycle-times?from=YYYY-MM-DD&to=YYYY-MM-DD` validates the range like the export API (`400` JSON for missing start, invalid date, or inverted range) and returns count, median/mean lead time, median lateness, total reopenings, total/median/mean `reported_minutes`, and the baseline-origin count; an empty range returns zeros with `count: 0`. A store failure returns `503 {"error":"store_unavailable"}` on both endpoints. Any event with a missing or invalid `time_minutes` returns `422 {"error":"invalid_change_event"}` instead of zeros or clamped values. Task completion dates for the range filter use America/Mexico_City (fixed UTC−6 offset). The deferred-index trigger is documented in `AGENTS.md` §3: add a per-TODO index if the stream scan exceeds ~200 ms on the Pi or the stream passes ~50k entries.
+
+### Operational rules
+
+- `todo:changes` is append-only and must be included in every Redis backup/restore procedure. Losing the stream breaks history continuity.
+- `MAXLEN ~ 100000` on `XADD` is a safety cap, not a retention policy; no trimming happens before the approximate limit is exceeded.
+- Deleting `todo:changes:baseline` re-runs baseline assignment safely (ids stay stable; duplicate baseline events are tolerated) but is not a routine operation.
+- Restoring an old Redis snapshot without the stream (or restoring a stream without its matching TODO hashes) breaks history continuity and must be treated as a data-loss event, not a routine rollback.
+- The baseline migration runs before serving requests and is fatal if it cannot validate every TODO's `time_minutes`; take a Redis snapshot (`BGSAVE`) before first deploying CDC to production.
 
 ## Raspberry Pi / Service Deployment
 
