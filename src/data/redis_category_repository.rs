@@ -111,8 +111,13 @@ mod tests {
     use super::*;
 
     /// Uses `REDIS_TEST_URL` (default `redis://127.0.0.1:6379`) on Database 15
-    /// so the development data in Database 1 is never touched.
-    async fn live_repository() -> RedisCategoryRepository {
+    /// so the development data in Database 1 is never touched. Holds the
+    /// process-wide live-Redis lock until the returned guard is dropped.
+    async fn live_repository() -> (
+        tokio::sync::MutexGuard<'static, ()>,
+        RedisCategoryRepository,
+    ) {
+        let guard = crate::data::live_test_support::lock_live_redis().await;
         let config = crate::config::Config {
             redis_url: std::env::var("REDIS_TEST_URL")
                 .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string()),
@@ -121,7 +126,7 @@ mod tests {
         let connection = crate::data::redis_client::connect(&config)
             .await
             .expect("ignored live test requires a reachable Redis");
-        RedisCategoryRepository::new(connection)
+        (guard, RedisCategoryRepository::new(connection))
     }
 
     /// 015-08: SISMEMBER answers the exact spelling; the case-insensitive
@@ -129,7 +134,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_contains_matches_stored_absent_and_invalid_names() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let _ = repository.remove("Sismember Probe").await;
         repository.add("Sismember Probe").await.unwrap();
 
