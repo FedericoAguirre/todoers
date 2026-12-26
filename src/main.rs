@@ -270,6 +270,7 @@ mod tests {
 
         let (status, _headers, body) = get(&address, "/").await;
         assert_eq!(status, 200);
+        assert!(body.contains("/static/favicon.svg?v="));
         assert!(body.contains("/static/styles.css?v="));
         assert!(body.contains("/static/js/todo-form.js?v="));
 
@@ -279,6 +280,13 @@ mod tests {
         assert!(lower.contains("content-type: text/css; charset=utf-8"));
         assert!(lower.contains("public, max-age=31536000, immutable"));
         assert!(css.contains(".todo-row"));
+
+        let (status, headers, favicon) = get(&address, "/static/favicon.svg?v=abc123").await;
+        assert_eq!(status, 200);
+        let lower = headers.to_lowercase();
+        assert!(lower.contains("content-type: image/svg+xml; charset=utf-8"));
+        assert!(lower.contains("public, max-age=31536000, immutable"));
+        assert!(favicon.contains("<svg"));
     }
 
     /// 015-07: the trend SVG compresses too, keeping every existing header.

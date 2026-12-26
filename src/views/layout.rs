@@ -8,6 +8,7 @@ use axum::{
 use super::nav_view::{self, Active};
 
 const CSS: &str = include_str!("../../static/styles.css");
+const FAVICON: &str = include_str!("../../static/favicon.svg");
 const HTMX: &[u8] = include_bytes!("../../static/htmx.min.js");
 const DOM_JS: &str = include_str!("../../static/js/dom.js");
 const TODO_JS: &str = include_str!("../../static/js/todo-form.js");
@@ -27,6 +28,7 @@ const fn fingerprint(bytes: &[u8]) -> u64 {
 }
 
 const CSS_VERSION: u64 = fingerprint(CSS.as_bytes());
+const FAVICON_VERSION: u64 = fingerprint(FAVICON.as_bytes());
 const HTMX_VERSION: u64 = fingerprint(HTMX);
 const DOM_JS_VERSION: u64 = fingerprint(DOM_JS.as_bytes());
 const TODO_JS_VERSION: u64 = fingerprint(TODO_JS.as_bytes());
@@ -42,6 +44,7 @@ const CATEGORY_JS_VERSION: u64 = fingerprint(CATEGORY_JS.as_bytes());
 pub fn page(title: &str, body: String, active: Active, todos_href: &str) -> Html<String> {
     let navigation = nav_view::render(active, todos_href);
     let css_url = format!("/static/styles.css?v={CSS_VERSION:x}");
+    let favicon_url = format!("/static/favicon.svg?v={FAVICON_VERSION:x}");
     let htmx_url = format!("/static/htmx.min.js?v={HTMX_VERSION:x}");
     let dom_url = format!("/static/js/dom.js?v={DOM_JS_VERSION:x}");
     let todo_url = format!("/static/js/todo-form.js?v={TODO_JS_VERSION:x}");
@@ -53,6 +56,7 @@ pub fn page(title: &str, body: String, active: Active, todos_href: &str) -> Html
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{title}</title>
+  <link rel="icon" type="image/svg+xml" href="{favicon_url}">
   <link rel="stylesheet" href="{css_url}">
   <script src="{htmx_url}"></script>
   <script type="module" src="{dom_url}"></script>
@@ -68,6 +72,7 @@ pub fn page(title: &str, body: String, active: Active, todos_href: &str) -> Html
         navigation = navigation,
         body = body,
         css_url = css_url,
+        favicon_url = favicon_url,
         htmx_url = htmx_url,
         dom_url = dom_url,
         todo_url = todo_url,
@@ -84,6 +89,7 @@ pub fn page(title: &str, body: String, active: Active, todos_href: &str) -> Html
 pub async fn asset(Path(path): Path<String>) -> Response {
     let (content_type, bytes): (&'static str, &'static [u8]) = match path.as_str() {
         "styles.css" => ("text/css; charset=utf-8", CSS.as_bytes()),
+        "favicon.svg" => ("image/svg+xml; charset=utf-8", FAVICON.as_bytes()),
         "htmx.min.js" => ("application/javascript; charset=utf-8", HTMX),
         "js/dom.js" => ("application/javascript; charset=utf-8", DOM_JS.as_bytes()),
         "js/todo-form.js" => ("application/javascript; charset=utf-8", TODO_JS.as_bytes()),
@@ -116,8 +122,13 @@ mod tests {
 
     #[tokio::test]
     async fn assets_are_served_zero_copy_with_immutable_caching() {
-        let cases: [(&str, &str, &[u8]); 5] = [
+        let cases: [(&str, &str, &[u8]); 6] = [
             ("styles.css", "text/css; charset=utf-8", CSS.as_bytes()),
+            (
+                "favicon.svg",
+                "image/svg+xml; charset=utf-8",
+                FAVICON.as_bytes(),
+            ),
             ("htmx.min.js", "application/javascript; charset=utf-8", HTMX),
             (
                 "js/dom.js",
@@ -162,6 +173,7 @@ mod tests {
         let html = page("Todos", String::new(), Active::Todos, "/").0;
         for expected in [
             format!("/static/styles.css?v={CSS_VERSION:x}"),
+            format!("/static/favicon.svg?v={FAVICON_VERSION:x}"),
             format!("/static/htmx.min.js?v={HTMX_VERSION:x}"),
             format!("/static/js/dom.js?v={DOM_JS_VERSION:x}"),
             format!("/static/js/todo-form.js?v={TODO_JS_VERSION:x}"),
@@ -169,6 +181,12 @@ mod tests {
         ] {
             assert!(html.contains(&expected), "missing asset URL {expected}");
         }
+    }
+
+    #[test]
+    fn favicon_uses_the_app_accent_and_surface_colors() {
+        assert!(FAVICON.contains("fill=\"#1d4ed8\""));
+        assert!(FAVICON.contains("stroke=\"#ffffff\""));
     }
 
     #[test]
