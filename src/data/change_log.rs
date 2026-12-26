@@ -362,19 +362,15 @@ mod tests {
     /// Uses `REDIS_TEST_URL` (default `redis://127.0.0.1:6379`) on Database 14
     /// — one below the repository tests' Database 15, because baseline scans
     /// the whole store and the stream/marker keys are global. Flushes first.
-    /// The CDC live tests share global keys (stream, marker, id sequence)
-    /// and flush their database, so they must not run concurrently.
-    static LIVE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-
+    /// All live Redis tests share one process-wide lock: these tests also use
+    /// fixed keys and flush their database, so they must not run alongside
+    /// any other live test.
     async fn live_sink() -> (
         tokio::sync::MutexGuard<'static, ()>,
         ConnectionManager,
         ChangeLogSink,
     ) {
-        let guard = LIVE_LOCK
-            .get_or_init(|| tokio::sync::Mutex::new(()))
-            .lock()
-            .await;
+        let guard = crate::data::live_test_support::lock_live_redis().await;
         let config = crate::config::Config {
             redis_url: std::env::var("REDIS_TEST_URL")
                 .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string()),

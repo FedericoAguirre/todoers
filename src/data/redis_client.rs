@@ -113,6 +113,10 @@ mod tests {
     async fn live_manager_reconnects_and_keeps_serving_the_configured_database() {
         use redis::aio::ConnectionLike;
 
+        // This test kills every normal Redis client connection, so it must
+        // not run beside any other live Redis test.
+        let _guard = crate::data::live_test_support::lock_live_redis().await;
+
         let config = live_config();
         let manager = connect(&config)
             .await

@@ -119,10 +119,10 @@ The release profile (`[profile.release]` in `Cargo.toml`) enables link-time opti
 The Redis repository's live tests are ignored by default so `cargo test` never needs a server. With the development Redis running, verify the pipelined day read, the `ConnectionManager` reconnect and the database selection against Database 15:
 
 ```bash
-cargo test -- --ignored --test-threads=1
+cargo test -- --include-ignored
 ```
 
-`REDIS_TEST_URL` overrides the default `redis://127.0.0.1:6379`; the tests select Database 15 and never touch the development data in Database 1. The reconnect test drops every normal server connection with `CLIENT KILL` (the killer connection survives via `SKIPME yes`), then checks that the same manager serves reads and writes again from Database 15. Without a live Redis, `cargo test` still covers the fail-fast path: a connection to `redis://127.0.0.1:1` must error within seconds instead of hanging.
+All live Redis tests acquire one process-wide lock before connecting, so they run one at a time even under the default parallel test harness. This keeps the reconnect test's `CLIENT KILL` (which drops every normal server connection; the killer survives via `SKIPME yes`) and the tests that flush a database or use fixed keys from interfering with each other. `REDIS_TEST_URL` overrides the default `redis://127.0.0.1:6379`; the tests use Databases 14 and 15 and never touch the development data in Database 1. Without a live Redis, `cargo test` still covers the fail-fast path: a connection to `redis://127.0.0.1:1` must error within seconds instead of hanging.
 
 Cross-compilation check for the Raspberry Pi target:
 

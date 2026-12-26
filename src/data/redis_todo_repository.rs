@@ -542,8 +542,10 @@ mod tests {
     }
 
     /// Uses `REDIS_TEST_URL` (default `redis://127.0.0.1:6379`) on Database 15
-    /// so the development data in Database 1 is never touched.
-    async fn live_repository() -> RedisTodoRepository {
+    /// so the development data in Database 1 is never touched. Holds the
+    /// process-wide live-Redis lock until the returned guard is dropped.
+    async fn live_repository() -> (tokio::sync::MutexGuard<'static, ()>, RedisTodoRepository) {
+        let guard = crate::data::live_test_support::lock_live_redis().await;
         let config = crate::config::Config {
             redis_url: std::env::var("REDIS_TEST_URL")
                 .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string()),
@@ -552,7 +554,7 @@ mod tests {
         let connection = crate::data::redis_client::connect(&config)
             .await
             .expect("ignored live test requires a reachable Redis");
-        RedisTodoRepository::new(connection)
+        (guard, RedisTodoRepository::new(connection))
     }
 
     /// The read algorithm used before pipelining, kept as the regression oracle.
@@ -596,7 +598,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_list_for_date_returns_every_todo_in_priority_order() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-01";
         repository.delete_for_date(date).await.unwrap();
 
@@ -621,7 +623,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_list_for_date_returns_empty_for_a_day_without_todos() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-02";
         repository.delete_for_date(date).await.unwrap();
 
@@ -631,7 +633,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_pipelined_read_matches_sequential_read() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-03";
         repository.delete_for_date(date).await.unwrap();
 
@@ -662,7 +664,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_save_many_matches_the_one_by_one_path_across_batch_boundaries() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-04";
         repository.delete_for_date(date).await.unwrap();
 
@@ -711,7 +713,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_save_many_with_an_empty_slice_is_a_noop() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-05";
         repository.delete_for_date(date).await.unwrap();
 
@@ -725,7 +727,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_time_minutes_round_trip_and_missing_field() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let date = "2099-01-07";
         repository.delete_for_date(date).await.unwrap();
 
@@ -767,7 +769,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn live_backfill_minutes_backfills_legacy_hashes_once() {
-        let repository = live_repository().await;
+        let (_guard, repository) = live_repository().await;
         let mut connection = repository.connection.clone();
         let marker = "todo:time_minutes:backfill";
         let _: () = redis::cmd("DEL")
