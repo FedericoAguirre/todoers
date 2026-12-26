@@ -1,5 +1,6 @@
 use chrono::NaiveDate;
 
+use crate::data::change_event::ChangeSource;
 use crate::data::traits::TodoRepository;
 use crate::models::todo::Todo;
 
@@ -80,6 +81,10 @@ pub async fn clone_day(
         .unwrap_or(0);
 
     let mut copies = Vec::with_capacity(source_todos.len());
+    // Parallel to `copies`: each copy's source id for the CDC `cloned_from`
+    // reference (018-03). Copies themselves are new TODOs with fresh ids
+    // and `time_minutes = 0` (017); source minutes are never copied.
+    let mut cloned_from = Vec::with_capacity(source_todos.len());
     for source_todo in source_todos {
         let priority = if target_has_todos {
             highest_target_priority += 1;
@@ -96,11 +101,13 @@ pub async fn clone_day(
         )
         .map_err(|_| CloneError::InvalidDate)?;
         copies.push(copy);
+        cloned_from.push(source_todo.id);
     }
-    // One bulk write for the whole clone (015-05); a storage failure aborts
+    // One bulk write for the whole clone (015-05), tagged so CDC records
+    // `source=clone` with `cloned_from` (018-03); a storage failure aborts
     // the operation exactly as the one-by-one path did.
     repository
-        .save_many(&copies)
+        .save_many_tagged(&copies, ChangeSource::Clone, &cloned_from)
         .await
         .map_err(CloneError::Storage)?;
 

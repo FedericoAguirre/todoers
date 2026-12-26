@@ -15,9 +15,9 @@ use axum::{
 use tower_http::compression::CompressionLayer;
 
 use crate::data::{
-    AppState, cached_todo_repository::CachedTodoRepository,
-    redis_category_repository::RedisCategoryRepository, redis_client,
-    redis_todo_repository::RedisTodoRepository, traits::TodoRepository,
+    AppState, cached_todo_repository::CachedTodoRepository, change_log::ChangeLogSink,
+    changelog_repository::ChangeLogRepository, redis_category_repository::RedisCategoryRepository,
+    redis_client, redis_todo_repository::RedisTodoRepository, traits::TodoRepository,
 };
 
 async fn health() -> &'static str {
@@ -55,6 +55,14 @@ fn app_router(state: AppState) -> Router {
         .route(
             "/api/todos/export",
             get(controllers::export_controller::api),
+        )
+        .route(
+            "/api/todos/history/{id}",
+            get(controllers::history_controller::history),
+        )
+        .route(
+            "/api/reports/cycle-times",
+            get(controllers::history_controller::cycle_times),
         )
         .route(
             "/api/import",
@@ -104,10 +112,16 @@ async fn main() {
         .await
         .expect("failed to seed category catalog");
 
-    // Reports, the trend SVG and the CSV export share one cached history
-    // read; every successful TODO write invalidates it (015-06).
+    // Decorator order is binding (018-03): the reports cache wraps the CDC
+    // change log, which wraps the Redis repository. A failed CDC write does
+    // not invalidate the cache (nothing changed), and cache invalidation
+    // observes only successful, recorded writes. Reports, the trend SVG and
+    // the CSV export share the one cached history read (015-06).
     let todos = Arc::new(CachedTodoRepository::new(Arc::new(
-        RedisTodoRepository::new(connection.clone()),
+        ChangeLogRepository::new(
+            Arc::new(RedisTodoRepository::new(connection.clone())),
+            ChangeLogSink::Redis(connection.clone()),
+        ),
     )));
 
     // One-time startup migration (017-01): every pre-existing TODO hash gains
@@ -117,6 +131,15 @@ async fn main() {
     if let Err(error) = todos.backfill_minutes().await {
         eprintln!("time_minutes backfill skipped: {error}");
     }
+
+    // One-time CDC baseline (018-04), after the 017 minutes backfill so every
+    // baseline event carries a valid `time_minutes`. Unlike the minutes
+    // backfill, failure aborts startup: serving writes without an honest
+    // baseline would falsify the history the feature exists to keep.
+    todos
+        .cdc_baseline()
+        .await
+        .expect("CDC baseline migration failed");
 
     let state = AppState {
         todos,

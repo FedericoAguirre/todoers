@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
+use super::change_event::{ChangeEvent, ChangeLogError, ChangeSource};
 use super::error::RepositoryError;
 use super::traits::TodoRepository;
 use crate::models::todo::Todo;
@@ -63,6 +64,40 @@ impl TodoRepository for CachedTodoRepository {
 
     async fn delete_for_date(&self, date: &str) -> Result<(), String> {
         let result = self.inner.delete_for_date(date).await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
+    /// Tagged bulk write (clone/import) delegates with its CDC intent
+    /// intact; the trait default would drop the tagging. A failed write
+    /// leaves the cache untouched because nothing changed.
+    async fn save_many_tagged(
+        &self,
+        todos: &[Todo],
+        source: ChangeSource,
+        cloned_from: &[Option<u64>],
+    ) -> Result<(), String> {
+        let result = self
+            .inner
+            .save_many_tagged(todos, source, cloned_from)
+            .await;
+        if result.is_ok() {
+            self.invalidate();
+        }
+        result
+    }
+
+    /// The change log is never cached; it delegates to the CDC decorator.
+    async fn list_changes(&self) -> Result<Vec<ChangeEvent>, ChangeLogError> {
+        self.inner.list_changes().await
+    }
+
+    /// Startup baseline delegates; a successful run may have written
+    /// hashes, so the shared history cache is dropped.
+    async fn cdc_baseline(&self) -> Result<(), String> {
+        let result = self.inner.cdc_baseline().await;
         if result.is_ok() {
             self.invalidate();
         }
@@ -328,5 +363,44 @@ mod tests {
         assert_eq!(inner.list_for_date_calls.load(Ordering::SeqCst), 2);
         assert_eq!(inner.list_all_calls.load(Ordering::SeqCst), 1);
         assert!(repository.has_recorded("2026-12-03").await);
+    }
+
+    /// 018-03: through the full decorator stack, a failed CDC write (invalid
+    /// `time_minutes`) leaves the reports cache untouched; a successful
+    /// recorded write invalidates it.
+    #[tokio::test]
+    async fn failed_cdc_write_does_not_invalidate_the_cache() {
+        use crate::data::change_log::{ChangeLogSink, MemoryChangeLog};
+        use crate::data::changelog_repository::ChangeLogRepository;
+        use crate::models::todo::MAX_TIME_MINUTES;
+
+        let inner = MemoryTodoRepository::default();
+        let repository = CachedTodoRepository::new(Arc::new(ChangeLogRepository::new(
+            Arc::new(inner.clone()),
+            ChangeLogSink::Memory(MemoryChangeLog::default()),
+        )));
+        repository
+            .save(&Todo::new("2026-12-01", "Task", 1, false, "Work").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(repository.list_all().await.unwrap().len(), 1);
+
+        // Mutate behind the cache, then fail a CDC write: the cached list
+        // must still be served, proving no invalidation happened.
+        inner
+            .save(&Todo::new("2026-12-01", "Sneaky", 2, false, "Work").unwrap())
+            .await
+            .unwrap();
+        let mut bad = Todo::new("2026-12-01", "Bad", 3, false, "Work").unwrap();
+        bad.time_minutes = MAX_TIME_MINUTES + 1;
+        assert!(repository.save(&bad).await.is_err());
+        assert_eq!(repository.list_all().await.unwrap().len(), 1);
+
+        // A successful recorded write invalidates: both TODOs now visible.
+        repository
+            .save(&Todo::new("2026-12-01", "Good", 3, false, "Work").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(repository.list_all().await.unwrap().len(), 3);
     }
 }

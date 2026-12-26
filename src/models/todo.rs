@@ -14,6 +14,14 @@ pub struct Todo {
     pub category: String,
     /// Minutes dedicated to the task, self-reported by the user (0 by default).
     pub time_minutes: u32,
+    /// Stable identity (018-01): allocated once from `todo:id:seq` when the
+    /// TODO first enters the store and never changed afterwards, including
+    /// across priority changes and date moves. `None` marks a legacy hash
+    /// written before identity existed; the CDC baseline (018-04) backfills it.
+    pub id: Option<u64>,
+    /// Hash schema version (018-01): always written as `1`; a legacy hash
+    /// without the field parses as `0`.
+    pub version: u32,
 }
 
 impl Todo {
@@ -38,6 +46,8 @@ impl Todo {
             weekday: parsed.weekday().number_from_monday(),
             category: category.to_string(),
             time_minutes: 0,
+            id: None,
+            version: 1,
         })
     }
 
@@ -61,15 +71,25 @@ impl Todo {
     }
 
     pub fn to_fields(&self) -> Vec<(String, String)> {
-        vec![
+        let mut fields = vec![
             ("date".to_string(), self.date.clone()),
             ("todo".to_string(), self.todo.clone()),
             ("priority".to_string(), self.priority.to_string()),
             ("is_done".to_string(), self.is_done.to_string()),
             ("weekday".to_string(), self.weekday.to_string()),
             ("category".to_string(), self.category.clone()),
+            // `time_minutes` is the canonical, only time-tracking field
+            // (017/018): always written explicitly, including `0`. No
+            // `hours`/`minutes`/`duration`/`elapsed` duplicate may be added.
             ("time_minutes".to_string(), self.time_minutes.to_string()),
-        ]
+            // Schema version is always written as 1 from 018-01 onward, even
+            // when editing a legacy TODO before the baseline backfill.
+            ("version".to_string(), "1".to_string()),
+        ];
+        if let Some(id) = self.id {
+            fields.push(("id".to_string(), id.to_string()));
+        }
+        fields
     }
 
     pub fn from_fields(date: &str, priority: u32, fields: &[(String, String)]) -> Option<Self> {
@@ -96,6 +116,10 @@ impl Todo {
                 .unwrap_or_else(|_| parsed.weekday().number_from_monday()),
             category: get("category"),
             time_minutes: parse_minutes(&get("time_minutes")),
+            // Tolerant legacy parsing (018-01): missing/malformed id -> None,
+            // missing/malformed version -> 0.
+            id: get("id").trim().parse::<u64>().ok().filter(|id| *id > 0),
+            version: get("version").trim().parse().unwrap_or(0),
         })
     }
 
@@ -184,6 +208,68 @@ mod tests {
                     .time_minutes,
                 0,
                 "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn id_and_version_round_trip_with_minutes() {
+        let mut todo = Todo::new("2026-11-26", "Buy supplies", 1, false, "")
+            .unwrap()
+            .with_minutes(45);
+        todo.id = Some(42);
+        let fields = todo.to_fields();
+        assert!(fields.iter().any(|(f, v)| f == "id" && v == "42"));
+        assert!(fields.iter().any(|(f, v)| f == "version" && v == "1"));
+        let parsed = Todo::from_fields("2026-11-26", 1, &fields).unwrap();
+        assert_eq!(parsed.id, Some(42));
+        assert_eq!(parsed.version, 1);
+        assert_eq!(parsed.time_minutes, 45);
+    }
+
+    #[test]
+    fn legacy_fields_parse_without_id_or_version() {
+        let fields = vec![
+            ("date".to_string(), "2026-11-26".to_string()),
+            ("todo".to_string(), "Legacy".to_string()),
+            ("priority".to_string(), "1".to_string()),
+            ("is_done".to_string(), "false".to_string()),
+            ("weekday".to_string(), "4".to_string()),
+            ("category".to_string(), "".to_string()),
+        ];
+        let parsed = Todo::from_fields("2026-11-26", 1, &fields).unwrap();
+        assert_eq!(parsed.id, None);
+        assert_eq!(parsed.version, 0);
+        assert_eq!(parsed.time_minutes, 0);
+        // Writing it back stamps version=1 but does not invent an id.
+        let written = parsed.to_fields();
+        assert!(written.iter().any(|(f, v)| f == "version" && v == "1"));
+        assert!(!written.iter().any(|(f, _)| f == "id"));
+    }
+
+    #[test]
+    fn malformed_id_parses_as_none() {
+        for raw in ["", "abc", "-1", "0", "1.5"] {
+            let fields = vec![("id".to_string(), raw.to_string())];
+            assert_eq!(
+                Todo::from_fields("2026-11-26", 1, &fields).unwrap().id,
+                None,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_duplicate_time_field_is_ever_emitted() {
+        let mut todo = Todo::new("2026-11-26", "x", 1, false, "").unwrap();
+        todo.id = Some(1);
+        for (field, _) in todo.to_fields() {
+            assert!(
+                !matches!(
+                    field.as_str(),
+                    "hours" | "minutes" | "duration" | "elapsed" | "active_time"
+                ),
+                "duplicate time field {field}"
             );
         }
     }
