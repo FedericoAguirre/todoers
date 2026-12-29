@@ -13,6 +13,13 @@ pub mod traits;
 
 use traits::{CategoryRepository, TodoRepository};
 
+/// Shared application state handed to every controller.
+#[derive(Clone)]
+pub struct AppState {
+    pub todos: Arc<dyn TodoRepository>,
+    pub categories: Arc<dyn CategoryRepository>,
+}
+
 /// Shared serialization for tests that talk to a live Redis.
 ///
 /// Several live tests flush a database, use fixed keys, or kill every normal
@@ -30,11 +37,4 @@ pub(crate) mod live_test_support {
     pub(crate) async fn lock_live_redis() -> MutexGuard<'static, ()> {
         LIVE_REDIS_LOCK.get_or_init(|| Mutex::new(())).lock().await
     }
-}
-
-/// Shared application state handed to every controller.
-#[derive(Clone)]
-pub struct AppState {
-    pub todos: Arc<dyn TodoRepository>,
-    pub categories: Arc<dyn CategoryRepository>,
 }
