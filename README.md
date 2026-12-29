@@ -4,6 +4,76 @@ A small server-side rendered daily TODO application. Five pages are reachable fr
 
 Data lives in Redis: each TODO is a hash at `todo:YYYYMMDD:priority:N`, and the shared category catalog is the unique set `category:list`. Each TODO hash stores its description, priority, done state, weekday, category and `time_minutes` (self-reported minutes dedicated to the task, `0` by default).
 
+## Monorepo workspace
+
+The repository is a Cargo workspace with two independently deployable binaries over one shared contract crate:
+
+```text
+todoers/
+  Cargo.toml                 # virtual workspace: members, shared deps, release profile
+  crates/
+    todo-domain/             # shared Todo model + CDC ChangeEvent schema v1 + stream key
+  apps/
+    todoers/                 # Axum + HTMX web app (the original app)
+    cdc-consumer/            # reads todo:changes through a consumer group
+```
+
+Apps never depend on apps: `apps/todoers` and `apps/cdc-consumer` share only `crates/todo-domain`. The domain crate has no Axum, HTTP or Redis-client dependency. Schema changes start there so producer and consumer compile against the same types and change in the same pull request. Each app keeps its own package version, release artifact and deploy path: shipping the consumer does not redeploy the web app on the Pi, and vice versa.
+
+Run both locally against the Docker Redis in Database 1:
+
+```bash
+docker compose up -d redis
+export REDIS_URL=redis://127.0.0.1:6379
+export REDIS_DB=1
+
+cargo run --release -p todoers        # web app on http://localhost:3000
+cargo run -p cdc-consumer             # CDC consumer in a second terminal
+```
+
+### CDC consumer (`apps/cdc-consumer`)
+
+The consumer reads the `todo:changes` stream through the Redis consumer group `cdc-consumer` and currently logs each event as one structured line (the placeholder `ChangeHandler`; the future analytical sink plugs into that seam). Configuration by environment:
+
+| Variable | Default | Meaning |
+| - | - | - |
+| `REDIS_URL` | `redis://127.0.0.1:6379` | Redis URL |
+| `REDIS_DB` | `0` | Redis database index (`1` development, `0` Pi production) |
+| `CDC_STREAM_KEY` | `todo:changes` | Stream key (overridable for tests) |
+| `CDC_CONSUMER_NAME` | hostname | Consumer name inside group `cdc-consumer` |
+| `CDC_START_ID` | `0` | Group starting position on first creation (`0` replays all history; `$` skips history) |
+| `CDC_BATCH_SIZE` | `100` | Maximum entries per `XREADGROUP` |
+| `CDC_BLOCK_MS` | `5000` | `BLOCK` timeout in milliseconds |
+
+`CDC_START_ID` only applies when the group is first created (`XGROUP CREATE ... MKSTREAM`); an existing group keeps its cursor. Delete the group or use a fresh stream key to change the starting position.
+
+**At-least-once / replay contract.** On startup the consumer drains its own pending entries (`XREADGROUP` ID `0`) before reading new entries (`>`), so a crash mid-batch resumes instead of skipping. An entry is `XACK`ed only after the handler succeeds; a handler failure leaves it pending for redelivery, which means delivery is at-least-once (a future sink must be idempotent by stream entry ID). A malformed entry that fails schema-v1 validation is logged with its stream ID and reason, counted, and ACKed so a poison entry never blocks the group; the log line is the audit trail. Entries are processed sequentially in stream-ID order. SIGINT/SIGTERM cancels a blocking read, finishes the current batch and ACKs its successes, prints final counters, and exits 0. The consumer never modifies TODO data or appends to the stream: its only Redis writes are consumer-group bookkeeping (`XGROUP` and `XACK`).
+
+Example Pi systemd unit (documented only — `scripts/deploy.sh` installs only the web app; install the consumer separately when needed). Keep the environment in `/etc/cdc-consumer.env` with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`; journal output is available with `journalctl -u cdc-consumer -f`:
+
+```ini
+[Unit]
+Description=Todoers CDC consumer
+After=network-online.target redis-server.service
+Wants=network-online.target redis-server.service
+
+[Service]
+Type=exec
+User=pi
+EnvironmentFile=/etc/cdc-consumer.env
+ExecStart=/usr/local/bin/cdc-consumer
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+```
+
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, workspace `cargo clippy`, workspace `cargo test`, and release builds of both binaries on every pull request. Releases (`.github/workflows/release.yml`) build each package for armv6l (Pi) and x86_64 and upload separately named artifacts: `todoers-armv6l`, `todoers-x86_64`, `cdc-consumer-armv6l`, `cdc-consumer-x86_64`. `scripts/deploy.sh` still consumes `todoers-armv6l` for the web app.
+
 ## Tech stack
 
 - **Language**: Rust (edition 2024)
@@ -108,10 +178,11 @@ The **Export** page (`/export`) has its own navigation entry and a date-range fo
 ### Automated checks
 
 ```bash
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 cargo build --release -p todoers
+cargo build --release -p cdc-consumer
 ```
 
 The release profile (`[profile.release]` in `Cargo.toml`) enables link-time optimisation, a single codegen unit and stripped symbols, so the deployed binary is smaller and marginally faster on the Pi; the trade-off is longer release builds, including the CI cross-compile. Panic behaviour stays the default `unwind`.
