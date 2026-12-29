@@ -1,0 +1,10 @@
+[package]
+name = "cdc-consumer"
+version = "0.1.0"
+edition = "2024"
+description = "Reads the Todoers CDC stream todo:changes through a consumer group"
+
+[dependencies]
+tokio.workspace = true
+redis.workspace = true
+todo-domain.workspace = true
