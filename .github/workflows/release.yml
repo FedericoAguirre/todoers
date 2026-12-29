@@ -37,6 +37,9 @@ jobs:
         if: matrix.use_cross
         run: cargo install cross --locked
 
+      # Cross.toml installs libsqlite3-dev:armhf in the build container so the
+      # cdc-consumer binary links the Pi's system libsqlite3 dynamically (the
+      # `bundled` rusqlite feature is intentionally never enabled).
       - name: Build armv6l binary
         if: matrix.use_cross
         run: cross build --release -p ${{ matrix.package }} --target ${{ matrix.target }}
@@ -44,6 +47,16 @@ jobs:
       - name: Build x86_64 binary
         if: ${{ !matrix.use_cross }}
         run: cargo build --release -p ${{ matrix.package }} --target ${{ matrix.target }}
+
+      - name: Verify armv6l cdc-consumer links system libsqlite3 dynamically
+        if: matrix.package == 'cdc-consumer' && matrix.use_cross
+        run: |
+          BIN="target/${{ matrix.target }}/release/cdc-consumer"
+          file "$BIN"
+          file "$BIN" | grep -q 'ELF 32-bit LSB.*ARM'
+          readelf -d "$BIN" > /tmp/cdc-consumer-dynamic.txt
+          cat /tmp/cdc-consumer-dynamic.txt
+          grep -q 'NEEDED.*libsqlite3\.so\.0' /tmp/cdc-consumer-dynamic.txt
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

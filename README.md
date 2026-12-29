@@ -52,30 +52,9 @@ The consumer reads the `todo:changes` stream through the Redis consumer group `c
 
 **At-least-once / batch checkpoint contract.** The handler buffers parsed events and malformed dead letters, then commits the buffer in one SQLite transaction when `CDC_BATCH_MAX` entries are reached, `CDC_CHECKPOINT_SECS` elapse since the first buffered entry, or on graceful shutdown. The `XACK` for exactly the committed stream IDs happens only after the commit; inserts use `INSERT OR IGNORE` on `stream_id`, so redelivery after a crash between commit and ACK is absorbed without duplicates. On startup the consumer drains its own pending entries with `XREADGROUP` history IDs (paging through the PEL with a cursor, since uncommitted entries stay pending) before reading new entries (`>`), and a checkpoint failure keeps the buffer intact, ACKs nothing, pauses new reads and retries until SQLite accepts the transaction. A malformed entry that fails schema-v1 validation is logged with its stream ID and reason and written to `todos_log_dead_letter` in the same checkpoint transaction, then ACKed with the batch, so a poison entry never blocks valid entries. Each checkpoint logs batch size, inserted vs duplicate-ignored counts, dead-lettered count and duration. Entries are processed sequentially in stream-ID order. SIGINT/SIGTERM cancels a blocking read, checkpoints the partial batch, prints final counters, and exits 0. The consumer never modifies TODO data or appends to the stream: its only Redis writes are consumer-group bookkeeping (`XGROUP` and `XACK`).
 
-Example Pi systemd unit (documented only — `scripts/deploy.sh` installs only the web app; install the consumer separately when needed). Keep the environment in `/etc/cdc-consumer.env` with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`; journal output is available with `journalctl -u cdc-consumer -f`:
+On the Pi the consumer is a systemd service (`cdc-consumer`) installed by `scripts/deploy.sh --component cdc-consumer` into `/usr/local/bin/cdc-consumer` with unit `/etc/systemd/system/cdc-consumer.service`. It runs as the SSH user, sets `HOME`, `REDIS_URL`, `REDIS_DB=0` and `CDC_SQLITE_PATH=<service user's home>/todos_log.db` (overridable in `.env`), uses `Restart=on-failure`, and logs to the journal — `journalctl -u cdc-consumer -f` shows each `checkpoint batch_size=… inserted=…` line. See [Raspberry Pi / Service Deployment](#raspberry-pi--service-deployment) for first-deploy catch-up, row-count verification against `XLEN todo:changes`, rollback and database backup notes.
 
-```ini
-[Unit]
-Description=Todoers CDC consumer
-After=network-online.target redis-server.service
-Wants=network-online.target redis-server.service
-
-[Service]
-Type=exec
-User=pi
-EnvironmentFile=/etc/cdc-consumer.env
-ExecStart=/usr/local/bin/cdc-consumer
-Restart=on-failure
-RestartSec=3
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=full
-
-[Install]
-WantedBy=multi-user.target
-```
-
-CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, workspace `cargo clippy`, workspace `cargo test`, and release builds of both binaries on every pull request. Releases (`.github/workflows/release.yml`) build each package for armv6l (Pi) and x86_64 and upload separately named artifacts: `todoers-armv6l`, `todoers-x86_64`, `cdc-consumer-armv6l`, `cdc-consumer-x86_64`. `scripts/deploy.sh` still consumes `todoers-armv6l` for the web app.
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --check`, workspace `cargo clippy`, workspace `cargo test`, and release builds of both binaries on every pull request. Releases (`.github/workflows/release.yml`) build each package for armv6l (Pi) and x86_64 and upload separately named artifacts: `todoers-armv6l`, `todoers-x86_64`, `cdc-consumer-armv6l`, `cdc-consumer-x86_64`. The armv6l `cdc-consumer` build links the system `libsqlite3` dynamically (`Cross.toml` installs `libsqlite3-dev:armhf` in the cross container; the workflow verifies `libsqlite3.so.0` in `readelf -d` output; the `bundled` feature is never enabled). `scripts/deploy.sh` consumes `todoers-armv6l` by default and `cdc-consumer-armv6l` with `--component cdc-consumer`.
 
 ## Tech stack
 
@@ -396,11 +375,11 @@ snapshot (`BGSAVE`) before deploying this feature to production.
 
 ## Raspberry Pi / Service Deployment
 
-The Pi runs Todoers as a **systemd service** (`todoers`) backed by its own system Redis 6.2.6 on Database 0. The release binary is self-contained — the stylesheet, HTMX and the ES modules are embedded at compile time — so deploying is copying a single file. `scripts/deploy.sh` automates the whole process: cross-compile → `scp` to the Pi's `$HOME` → install/update the service through `scripts/pi/install-service.sh` → restart → health check.
+The Pi runs two independent systemd services over the same local Redis 6.2.6 (Database 0): **`todoers`** (the web app) and **`cdc-consumer`** (the SQLite stream sink). The release binaries are self-contained except that `cdc-consumer` links the Pi's system `libsqlite3` (SQLite 3.34.1, no `bundled`). `scripts/deploy.sh` automates the whole process for one component at a time: cross-compile (or download the CI artifact) → `scp` to the Pi's `$HOME` → install/update the service helper → restart → health check. Deploying one component never touches the other service or its data.
 
 ### Prerequisites
 
-- **Raspberry Pi**: Raspberry Pi 2 Model B (Raspbian Bullseye, armv6l), reachable over the network, with a sudo-capable user (the default `pi` qualifies), systemd, `curl`, and a running local Redis (`sudo apt install redis-server`). Redis is unauthenticated: keep it on a trusted private network.
+- **Raspberry Pi**: Raspberry Pi 2 Model B (Raspbian Bullseye, armv6l), reachable over the network, with a sudo-capable user (the default `pi` qualifies), systemd, `curl`, `sqlite3` (system SQLite 3.34.1, also the CLI used by the consumer health check), and a running local Redis (`sudo apt install redis-server`). Redis is unauthenticated: keep it on a trusted private network.
 - **Dev machine**: Rust stable with the Pi target installed, and one cross-build path (the script auto-detects them in this order):
   1. `cross` with Docker running — the same toolchain CI uses (`cargo install cross --locked`);
   2. `cargo-zigbuild` with `zig` (`cargo install cargo-zigbuild`, `brew install zig`);
@@ -422,8 +401,9 @@ Copy `.env.example` to `.env` (git-ignored — never commit real credentials) an
 | `RASPBERRY_HOST` | yes | — | The Pi's IP address or hostname |
 | `RASPBERRY_PORT` | no | `22` | SSH port |
 | `RASPBERRY_PASSWORD` | no | empty | SSH password for non-interactive `scp`/`ssh` via `sshpass`. Empty means SSH keys or interactive prompts |
-| `REDIS_URL` | no | `redis://127.0.0.1:6379` | Redis the systemd service connects to (the Pi's own Redis) |
+| `REDIS_URL` | no | `redis://127.0.0.1:6379` | Redis the systemd services connect to (the Pi's own Redis) |
 | `REDIS_DB` | no | `0` | Redis database index; production is `0`, development is `1` |
+| `CDC_SQLITE_PATH` | no | empty → `<service home>/todos_log.db` | Only used by `--component cdc-consumer`: absolute SQLite database path on the Pi; leave empty for the service user's home. Deploy never overwrites or deletes it |
 
 The app always listens on `0.0.0.0:3000` (fixed in `apps/todoers/src/main.rs`); there is no port variable.
 
@@ -431,10 +411,11 @@ The app always listens on `0.0.0.0:3000` (fixed in `apps/todoers/src/main.rs`); 
 
 ```bash
 cp .env.example .env    # then edit with your Pi's details
-./scripts/deploy.sh
+./scripts/deploy.sh                            # web app (todoers)
+./scripts/deploy.sh --component cdc-consumer   # SQLite CDC sink (separate service)
 ```
 
-What the script does, in order:
+What the script does for `todoers` (the default component), in order:
 
 1. **Build** — cross-compiles `target/arm-unknown-linux-gnueabihf/release/todoers` (ELF 32-bit ARM, armhf).
 2. **Transfer** — `scp`s the binary to `~/todoers` and the helper to `~/install-service.sh` on the Pi (password auth through `sshpass` when configured).
@@ -443,26 +424,47 @@ What the script does, in order:
 
 Finish with the smoke test: open `http://<pi-host>:3000/`, confirm the Todos page renders, and make one autosave edit against the Pi's Redis.
 
-### Updating an existing installation
+What the script does for `--component cdc-consumer`:
 
-The same command — the helper is idempotent, and Redis data is untouched by updates:
+1. **Build** — cross-compiles `target/arm-unknown-linux-gnueabihf/release/cdc-consumer` (or downloads `cdc-consumer-armv6l` with `--from-ci`). The `Cross.toml` pre-build installs `libsqlite3-dev:armhf` in the cross container so `rusqlite` links the system `libsqlite3` dynamically (no `bundled`); the release workflow verifies `libsqlite3.so.0` in the binary's `NEEDED` entries with `readelf -d`.
+2. **Transfer** — `scp`s the binary to `~/cdc-consumer` and the helper to `~/install-cdc-consumer-service.sh` on the Pi.
+3. **Service update** — the helper backs up any installed binary to `/usr/local/bin/cdc-consumer.prev`, installs the new one to `/usr/local/bin/cdc-consumer`, writes `/etc/systemd/system/cdc-consumer.service` (same service user, `Environment=HOME`, `REDIS_URL`, `REDIS_DB=0`, `CDC_SQLITE_PATH=<service home>/todos_log.db`, `Restart=on-failure`, ordered after `redis-server.service`), then `daemon-reload` + `enable` + `restart`. It never writes to or deletes `todos_log.db`.
+4. **Health check** — waits for `systemctl is-active` plus a `cdc-consumer starting` journal line since the restart and a readable `todos_log` table, then prints `todos_log rows=<N>` (on failure it prints the journal tail and a rollback hint).
+
+**First production run catch-up:** the consumer group is `cdc-sqlite`, created with `CDC_START_ID=0`, so the first deploy replays the whole `todo:changes` stream into SQLite. On the Pi this is a one-time catch-up (checkpoint log lines with `batch_size=100` in the journal); later restarts resume from the group's committed position. Verify the result against the stream length:
 
 ```bash
-./scripts/deploy.sh               # rebuild + redeploy + restart
+redis-cli -n 0 XLEN todo:changes
+sqlite3 -readonly ~/todos_log.db 'SELECT COUNT(*) FROM todos_log;'
+sqlite3 -readonly ~/todos_log.db 'SELECT COUNT(*) FROM todos_log_dead_letter;'
+```
+
+After catch-up, `todos_log` row count equals `XLEN` minus the dead-lettered entries (`todos_log_dead_letter` count), and `XPENDING todo:changes cdc-sqlite` is `0`. New TODO changes appear in `todos_log` within one checkpoint interval (~10 s).
+
+**Backup:** SQLite runs in WAL mode, so a backup is a file copy of `todos_log.db` together with `todos_log.db-wal` (stop the service first, or use `sqlite3 ~/todos_log.db ".backup /tmp/todos_log-backup.db"`); the `-shm` file is regenerated. No rotation or automated backup in this feature.
+
+### Updating an existing installation
+
+The same command — the helper is idempotent, and Redis/SQLite data is untouched by updates:
+
+```bash
+./scripts/deploy.sh               # rebuild + redeploy + restart (todoers)
+./scripts/deploy.sh --component cdc-consumer       # rebuild + redeploy + restart (consumer)
 ./scripts/deploy.sh --from-ci     # download the CI artifact and deploy it (no local build)
+./scripts/deploy.sh --component cdc-consumer --from-ci
 ./scripts/deploy.sh --skip-build  # reuse the existing binary
 ./scripts/deploy.sh --dry-run     # print the plan without touching anything
 ./scripts/deploy.sh --env-file PATH  # use an alternative .env file
 ```
 
-To deploy the CI-built binary instead of compiling locally, use `--from-ci`: it downloads the `todoers-armv6l` artifact from the latest successful run of the release workflow (`.github/workflows/release.yml`, which builds armv6l and x86_64 on every `v*` tag or manual dispatch), verifies it is a 32-bit ARM executable, and deploys it without a local build. Requires the GitHub CLI (`gh`), authenticated. Pin a specific run with `--run-id`:
+To deploy the CI-built binary instead of compiling locally, use `--from-ci`: it downloads the component's artifact (`todoers-armv6l` by default, `cdc-consumer-armv6l` with `--component cdc-consumer`) from the latest successful run of the release workflow (`.github/workflows/release.yml`, which builds armv6l and x86_64 on every `v*` tag or manual dispatch), verifies it is a 32-bit ARM executable, and deploys it without a local build. Requires the GitHub CLI (`gh`), authenticated. Pin a specific run with `--run-id`:
 
 ```bash
 ./scripts/deploy.sh --from-ci                      # latest successful release run
-./scripts/deploy.sh --from-ci --run-id 1234567890  # a specific workflow run
+./scripts/deploy.sh --component cdc-consumer --from-ci --run-id 1234567890
 ```
 
-Manual fallback: download the `todoers-armv6l` artifact from the run's page, place it at `target/arm-unknown-linux-gnueabihf/release/todoers`, and run `./scripts/deploy.sh --skip-build`.
+Manual fallback: download the artifact from the run's page, place it at `target/arm-unknown-linux-gnueabihf/release/<binary>`, and run `./scripts/deploy.sh --skip-build` (adding `--component cdc-consumer` for the sink).
 
 ### Service management (on the Pi)
 
@@ -471,15 +473,26 @@ systemctl status todoers
 sudo systemctl restart todoers
 sudo systemctl stop todoers
 journalctl -u todoers -f           # live logs
+
+systemctl status cdc-consumer
+sudo systemctl restart cdc-consumer
+journalctl -u cdc-consumer -f      # startup + checkpoint batch lines
 ```
+
+Both units are enabled, so they start on boot; the consumer resumes from its committed group position with idempotent inserts absorbing any redelivered batch.
 
 ### Rollback
 
-Every update keeps the previous binary at `/usr/local/bin/todoers.prev`:
+Every update keeps the previous binary at `/usr/local/bin/<service>.prev`:
 
 ```bash
+# todoers
 sudo install -m 0755 /usr/local/bin/todoers.prev /usr/local/bin/todoers
 sudo systemctl restart todoers
+
+# cdc-consumer — todos_log.db and the cdc-sqlite group position stay untouched
+sudo install -m 0755 /usr/local/bin/cdc-consumer.prev /usr/local/bin/cdc-consumer
+sudo systemctl restart cdc-consumer
 ```
 
 ### Manual deployment (without the script)
@@ -489,6 +502,11 @@ cargo zigbuild --release -p todoers --target arm-unknown-linux-gnueabihf   # or:
 scp target/arm-unknown-linux-gnueabihf/release/todoers pi@<host>:~/todoers
 scp scripts/pi/install-service.sh pi@<host>:~/install-service.sh
 ssh -t pi@<host> 'REDIS_URL=redis://127.0.0.1:6379 REDIS_DB=0 bash ~/install-service.sh ~/todoers'
+
+cross build --release -p cdc-consumer --target arm-unknown-linux-gnueabihf
+scp target/arm-unknown-linux-gnueabihf/release/cdc-consumer pi@<host>:~/cdc-consumer
+scp scripts/pi/install-cdc-consumer-service.sh pi@<host>:~/install-cdc-consumer-service.sh
+ssh -t pi@<host> 'REDIS_URL=redis://127.0.0.1:6379 REDIS_DB=0 bash ~/install-cdc-consumer-service.sh ~/cdc-consumer'
 ```
 
 ### Security notes

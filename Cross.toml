@@ -1,0 +1,17 @@
+# Cross-compilation settings for the Raspberry Pi target (armv6l, armhf).
+#
+# The CDC consumer's `rusqlite` dependency links the system `libsqlite3`
+# (feature 021: no `bundled` feature, so the Pi's SQLite 3.34.1 is used at
+# runtime). Cross's default arm-unknown-linux-gnueabihf image ships no armhf
+# SQLite development package, and its bundled arm toolchain only searches its
+# own sysroot, so install `libsqlite3-dev:armhf` and place the shared library
+# in the toolchain sysroot before `cargo build` runs. The linked library is
+# dynamic; the release workflow verifies `libsqlite3.so.0` appears in the
+# binary's NEEDED entries.
+[target.arm-unknown-linux-gnueabihf]
+pre-build = [
+    "dpkg --add-architecture armhf",
+    "apt-get update",
+    "DEBIAN_FRONTEND=noninteractive apt-get install --assume-yes --no-install-recommends libsqlite3-dev:armhf",
+    "cp -a /usr/lib/arm-linux-gnueabihf/libsqlite3.so* /x-tools/arm-unknown-linux-gnueabihf/arm-unknown-linux-gnueabihf/sysroot/usr/lib/",
+]

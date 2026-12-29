@@ -73,3 +73,23 @@ The consumer group is created once with `XGROUP CREATE ... MKSTREAM`; an
 existing group is kept (its cursor is not reset), so `CDC_START_ID` only
 applies on first creation. Delete the group or use a fresh stream key to
 replay from a different position.
+
+## Pi deployment
+
+`scripts/deploy.sh --component cdc-consumer` deploys this binary to the
+Raspberry Pi like the web app: it uses the `cdc-consumer-armv6l` artifact
+(`--from-ci`) or cross-compiles locally (`Cross.toml` installs
+`libsqlite3-dev:armhf` so `rusqlite` links the system `libsqlite3` dynamically;
+no `bundled` feature), copies it to `~/cdc-consumer`, runs
+`scripts/pi/install-cdc-consumer-service.sh` and installs/restarts the
+`cdc-consumer` systemd unit with `REDIS_URL`, `REDIS_DB=0`, `HOME` and
+`CDC_SQLITE_PATH` (default `<service home>/todos_log.db`). The helper backs up
+the previous binary to `/usr/local/bin/cdc-consumer.prev`, never overwrites or
+deletes `todos_log.db`, and health-checks service active + startup log +
+readable `todos_log` row count. The first deploy replays group `cdc-sqlite`
+from `0` (expected one-time catch-up); verify with
+`redis-cli -n 0 XLEN todo:changes` against
+`sqlite3 -readonly ~/todos_log.db 'SELECT COUNT(*) FROM todos_log;'` plus the
+dead-letter count. Rollback restores `.prev` and restarts; the database and
+group position stay untouched. See the root README →
+"Raspberry Pi / Service Deployment".
