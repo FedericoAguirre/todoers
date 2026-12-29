@@ -1,10 +1,18 @@
 //! Reliable consumer-group read loop for `todo:changes`.
 //!
-//! Contract (feature 020): at-least-once delivery. The consumer never modifies
-//! TODO data or appends stream entries; its only Redis writes are consumer
-//! group bookkeeping (`XGROUP` on startup and `XACK` after handling). Order
-//! follows Redis stream IDs; event timestamps are for duration analysis.
+//! Contract (features 020 + 021-02): at-least-once delivery with **batch ACK**.
+//! The consumer never modifies TODO data or appends stream entries; its only
+//! Redis writes are consumer group bookkeeping (`XGROUP` on startup and
+//! `XACK` after a checkpoint commits). Order follows Redis stream IDs; event
+//! timestamps are for duration analysis.
+//!
+//! Correctness rule: a checkpoint commits the batch in one SQLite transaction
+//! and only then are exactly those stream IDs ACKed. The 10-second checkpoint
+//! bounds analytical freshness, not correctness: correctness comes from
+//! commit-before-ACK plus idempotent `INSERT OR IGNORE`. Never move the ACK
+//! before the commit.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use redis::aio::{ConnectionManager, ConnectionManagerConfig};
@@ -13,30 +21,31 @@ use todo_domain::ChangeEvent;
 use tokio::sync::watch;
 
 use crate::config::{CONSUMER_GROUP, Config};
-use crate::handler::{ChangeHandler, log_malformed};
+use crate::handler::{ChangeHandler, CheckpointOutcome, log_malformed};
 
 /// Longest a single Redis connection attempt may take before failing. Same
 /// bounded reconnect posture as the web app.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Short pause after a handler failure or a transient read error, so the
-/// loop does not spin. The entry stays pending in the consumer group.
+/// Short pause after a failed checkpoint or a transient read error, so the
+/// loop does not spin. Buffered entries stay pending in Redis.
 const ERROR_BACKOFF: Duration = Duration::from_millis(500);
 
 /// Counters returned when the read loop stops.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ConsumerCounters {
-    /// Entries parsed and handled successfully, then ACKed.
+    /// Valid entries committed and ACKed in a batch checkpoint.
     pub processed: usize,
-    /// Poison entries that failed schema validation, logged and ACKed.
+    /// Malformed entries dead-lettered and ACKed in a batch checkpoint.
     pub malformed: usize,
-    /// Entries whose handler returned an error; left pending (not ACKed).
+    /// Failed checkpoint attempts; buffered entries stay pending and retained.
     pub failed: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct BatchOutcome {
-    failed: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitResult {
+    Committed,
+    Failed,
 }
 
 /// Parse result for one stream entry, kept separate so poison-entry
@@ -90,9 +99,10 @@ impl Consumer {
     }
 
     /// Run until shutdown: drain this consumer's pending entries first, then
-    /// read new entries (`>`) with `BLOCK`. The caller owns the shutdown
-    /// channel; a `true` value stops reading, finishes the current batch,
-    /// and returns the final counters.
+    /// read new entries (`>`) with `BLOCK`. Entries are buffered by the
+    /// handler and persisted in batch checkpoints; every successful checkpoint
+    /// ACKs exactly its committed stream IDs. A partial buffer is checkpointed
+    /// before returning.
     pub async fn run<H: ChangeHandler>(
         &mut self,
         handler: &mut H,
@@ -100,27 +110,80 @@ impl Consumer {
     ) -> Result<ConsumerCounters, String> {
         self.ensure_group().await?;
         let mut counters = ConsumerCounters::default();
+        let mut deferred: VecDeque<StreamId> = VecDeque::new();
+        let mut reading_pending = true;
+        // Pending entries stay in the PEL until the batch checkpoint ACKs
+        // them, so reading ID "0" again would return the entries already
+        // buffered in memory. Page through the PEL with an explicit cursor
+        // until it is exhausted, then switch to new entries (`>`).
+        let mut pending_cursor = "0".to_string();
 
-        // Pending recovery first: XREADGROUP ID 0 returns only this
-        // consumer's un-ACKed entries, resuming a crash mid-batch. A handler
-        // failure leaves the entry pending; stop draining so the same failed
-        // entry is not retried in a tight loop, back off, then continue with
-        // new entries (the pending entry remains for a later pass/restart).
         while !*shutdown.borrow() {
-            let entries = self.read_group("0", None).await?;
-            if entries.is_empty() {
-                break;
+            // Retry a due checkpoint (size or timer trigger) before consuming
+            // anything else. On failure the buffer stays intact and nothing is
+            // ACKed; back off and retry until it succeeds.
+            if handler.checkpoint_due() {
+                match self.commit_checkpoint(handler, &mut counters).await? {
+                    CommitResult::Committed => continue,
+                    CommitResult::Failed => {
+                        sleep_or_shutdown(ERROR_BACKOFF, &mut shutdown).await;
+                        continue;
+                    }
+                }
             }
-            let outcome = self
-                .process_entries(entries, handler, &mut counters)
-                .await?;
-            if outcome.failed > 0 {
+
+            // Feed one already-delivered entry into the buffer at a time so a
+            // size trigger checkpoints as soon as CDC_BATCH_MAX is reached.
+            if let Some(entry) = deferred.pop_front() {
+                ingest_entry(&entry, handler);
+                continue;
+            }
+
+            // Backpressure: at the hard cap, stop reading new entries until a
+            // checkpoint succeeds. Pending entries in Redis are the durable
+            // buffer. (The cap is a multiple of batch_max, so the due check
+            // above normally handles this first.)
+            let capacity = handler.remaining_capacity();
+            if capacity == 0 {
                 sleep_or_shutdown(ERROR_BACKOFF, &mut shutdown).await;
-                break;
+                continue;
             }
-        }
+            let count = self.config.batch_size.min(capacity);
 
-        while !*shutdown.borrow() {
+            if reading_pending {
+                // Pending recovery first: XREADGROUP with a history ID returns
+                // only this consumer's un-ACKed entries with a larger ID,
+                // resuming a crash mid-batch without re-reading buffered ones.
+                let entries = match self.read_group(&pending_cursor, None, count).await {
+                    Ok(entries) => entries,
+                    Err(error) => {
+                        eprintln!("cdc-consumer read error: {error}");
+                        sleep_or_shutdown(ERROR_BACKOFF, &mut shutdown).await;
+                        continue;
+                    }
+                };
+                if entries.is_empty() {
+                    reading_pending = false;
+                    continue;
+                }
+                if let Some(last) = entries.last() {
+                    pending_cursor = last.id.clone();
+                }
+                deferred.extend(entries);
+                continue;
+            }
+
+            // Bound the blocking read by the checkpoint deadline so a trickle
+            // of events (or an idle stream with a partial buffer) checkpoints
+            // within CDC_CHECKPOINT_SECS of the first buffered entry.
+            let block_ms = match handler.millis_until_checkpoint() {
+                Some(ms) => {
+                    let timer_ms = usize::try_from(ms).unwrap_or(usize::MAX).max(1);
+                    self.config.block_ms.min(timer_ms)
+                }
+                None => self.config.block_ms,
+            };
+
             let entries = tokio::select! {
                 biased;
                 changed = shutdown.changed() => {
@@ -130,7 +193,7 @@ impl Consumer {
                     }
                     continue;
                 }
-                result = self.read_group(">", Some(self.config.block_ms)) => {
+                result = self.read_group(">", Some(block_ms), count) => {
                     match result {
                         Ok(entries) => entries,
                         Err(error) => {
@@ -144,18 +207,40 @@ impl Consumer {
             if entries.is_empty() {
                 continue;
             }
-            let outcome = self
-                .process_entries(entries, handler, &mut counters)
-                .await?;
-            if outcome.failed > 0 {
-                sleep_or_shutdown(ERROR_BACKOFF, &mut shutdown).await;
+            deferred.extend(entries);
+        }
+
+        // Entries already delivered by XREADGROUP but not yet moved into the
+        // handler buffer join the shutdown flush; they are pending in Redis,
+        // so this avoids waiting for a restart to persist them.
+        while let Some(entry) = deferred.pop_front() {
+            ingest_entry(&entry, handler);
+        }
+
+        // Graceful shutdown: commit the partial batch (if any) and ACK only
+        // after the commit succeeds. A failed flush leaves entries pending in
+        // Redis for the next start and is reported as an error.
+        if handler.buffered_len() > 0 {
+            match self.commit_checkpoint(handler, &mut counters).await? {
+                CommitResult::Committed => {}
+                CommitResult::Failed => {
+                    return Err(format!(
+                        "shutdown checkpoint failed with {} buffered entries; entries remain pending",
+                        handler.buffered_len()
+                    ));
+                }
             }
         }
 
         Ok(counters)
     }
 
-    async fn read_group(&self, id: &str, block_ms: Option<usize>) -> Result<Vec<StreamId>, String> {
+    async fn read_group(
+        &self,
+        id: &str,
+        block_ms: Option<usize>,
+        count: usize,
+    ) -> Result<Vec<StreamId>, String> {
         let mut connection = self.connection.clone();
         let mut command = redis::cmd("XREADGROUP");
         command
@@ -163,7 +248,7 @@ impl Consumer {
             .arg(CONSUMER_GROUP)
             .arg(&self.config.consumer_name)
             .arg("COUNT")
-            .arg(self.config.batch_size);
+            .arg(count.max(1));
         if let Some(block_ms) = block_ms {
             command.arg("BLOCK").arg(block_ms);
         }
@@ -189,79 +274,106 @@ impl Consumer {
             .unwrap_or_default())
     }
 
-    async fn ack(&self, entry_id: &str) -> Result<(), String> {
+    async fn ack_many(&self, entry_ids: &[String]) -> Result<(), String> {
+        if entry_ids.is_empty() {
+            return Ok(());
+        }
         let mut connection = self.connection.clone();
-        let _: i64 = redis::cmd("XACK")
+        let mut command = redis::cmd("XACK");
+        command
             .arg(&self.config.stream_key)
             .arg(CONSUMER_GROUP)
-            .arg(entry_id)
+            .arg(entry_ids);
+        let _: i64 = command
             .query_async(&mut connection)
             .await
-            .map_err(|error| format!("XACK {entry_id} failed: {error}"))?;
+            .map_err(|error| format!("XACK {:?} failed: {error}", entry_ids))?;
         Ok(())
     }
 
-    /// Handle one batch sequentially in stream order.
-    ///
-    /// ACK discipline (deliberate asymmetry):
-    /// - Handler `Ok` -> `XACK` immediately after success, then count it.
-    /// - Handler `Err` -> no ACK; the entry stays pending for redelivery.
-    /// - Parse/validation error -> log the stream ID and reason, count it,
-    ///   and `XACK` it. A poison entry must not block the group forever; the
-    ///   structured log line is its audit trail.
-    async fn process_entries<H: ChangeHandler>(
-        &mut self,
-        entries: Vec<StreamId>,
+    /// Commit the handler buffer and then ACK exactly its stream IDs. A
+    /// checkpoint error retains the buffer and ACKs nothing; an ACK error is
+    /// fatal because committed entries would otherwise stay pending until a
+    /// restart (where idempotent inserts absorb the redelivery).
+    async fn commit_checkpoint<H: ChangeHandler>(
+        &self,
         handler: &mut H,
         counters: &mut ConsumerCounters,
-    ) -> Result<BatchOutcome, String> {
-        let mut outcome = BatchOutcome::default();
-        for entry in entries {
-            let fields = match fields_from_entry(&entry) {
-                Ok(fields) => fields,
-                Err(reason) => {
-                    self.handle_malformed(&entry.id, &reason, handler, counters)
-                        .await?;
-                    continue;
-                }
-            };
-            match classify_entry(&fields) {
-                Err(reason) => {
-                    self.handle_malformed(&entry.id, &reason, handler, counters)
-                        .await?;
-                }
-                Ok(event) => match handler.handle(&entry.id, &event).await {
-                    Ok(()) => {
-                        self.ack(&entry.id).await?;
-                        counters.processed += 1;
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "handler_error stream_id={} error={:?} acked=false",
-                            entry.id, error
-                        );
-                        counters.failed += 1;
-                        outcome.failed += 1;
-                    }
-                },
+    ) -> Result<CommitResult, String> {
+        let outcome: CheckpointOutcome = match handler.checkpoint().await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                eprintln!(
+                    "checkpoint_failed buffered={} error={:?} acked=false",
+                    handler.buffered_len(),
+                    error
+                );
+                counters.failed += 1;
+                return Ok(CommitResult::Failed);
             }
-        }
-        Ok(outcome)
-    }
+        };
 
-    async fn handle_malformed<H: ChangeHandler>(
-        &mut self,
-        entry_id: &str,
-        reason: &str,
-        handler: &mut H,
-        counters: &mut ConsumerCounters,
-    ) -> Result<(), String> {
-        log_malformed(entry_id, reason);
-        handler.record_malformed(entry_id, reason);
-        counters.malformed += 1;
-        // Poison entries are ACKed deliberately (see process_entries).
-        self.ack(entry_id).await
+        if outcome.batch_size == 0 {
+            return Ok(CommitResult::Committed);
+        }
+
+        println!(
+            "checkpoint batch_size={} inserted={} duplicates={} dead_letters={} dead_letter_duplicates={} duration_ms={}",
+            outcome.batch_size,
+            outcome.events.inserted,
+            outcome.events.ignored,
+            outcome.dead_letters.inserted + outcome.dead_letters.ignored,
+            outcome.dead_letters.ignored,
+            outcome.duration_ms,
+        );
+
+        // ACK never precedes the SQLite commit above.
+        self.ack_many(&outcome.acked_ids).await?;
+        counters.processed += outcome.events.inserted + outcome.events.ignored;
+        counters.malformed += outcome.dead_letters.inserted + outcome.dead_letters.ignored;
+        Ok(CommitResult::Committed)
     }
+}
+
+/// Classify one stream entry and hand it to the handler: valid events buffer
+/// normally, malformed entries keep the 020 structured log line and buffer a
+/// dead letter (raw fields + reason) committed with the batch.
+fn ingest_entry<H: ChangeHandler>(entry: &StreamId, handler: &mut H) {
+    match fields_from_entry(entry) {
+        Ok(fields) => match classify_entry(&fields) {
+            Ok(event) => handler.handle(&entry.id, &event),
+            Err(reason) => {
+                log_malformed(&entry.id, &reason);
+                handler.record_malformed(&entry.id, format_raw_fields(&fields), &reason);
+            }
+        },
+        Err(reason) => {
+            log_malformed(&entry.id, &reason);
+            handler.record_malformed(&entry.id, raw_fields_from_entry(entry), &reason);
+        }
+    }
+}
+
+fn format_raw_fields(fields: &[(String, String)]) -> String {
+    fields
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn raw_fields_from_entry(entry: &StreamId) -> String {
+    let mut fields: Vec<(String, String)> = entry
+        .map
+        .iter()
+        .map(|(name, value)| {
+            let text =
+                redis::from_redis_value::<String>(value).unwrap_or_else(|_| format!("{value:?}"));
+            (name.clone(), text)
+        })
+        .collect();
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    format_raw_fields(&fields)
 }
 
 fn fields_from_entry(entry: &StreamId) -> Result<Vec<(String, String)>, String> {
@@ -310,12 +422,19 @@ async fn connect_redis(config: &Config) -> Result<ConnectionManager, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::future::Future;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex as StdMutex, OnceLock};
+    use std::time::Instant;
 
+    use rusqlite::Connection;
     use todo_domain::{ChangeOp, ChangeSource};
 
     use crate::config::Config;
-    use crate::handler::{ChangeHandler, LoggingHandler};
+    use crate::handler::{SqliteHandler, SystemClock};
+    use crate::store::SqliteStore;
 
     fn sample_event(todo_id: u64, op: ChangeOp, ts_ms: i64) -> ChangeEvent {
         ChangeEvent {
@@ -360,6 +479,7 @@ mod tests {
     // --- Live Redis tests (ignored unless --include-ignored) -----------------
 
     static LIVE_REDIS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    static NEXT_DB_ID: AtomicU64 = AtomicU64::new(0);
 
     async fn lock_live_redis() -> tokio::sync::MutexGuard<'static, ()> {
         LIVE_REDIS_LOCK
@@ -378,6 +498,31 @@ mod tests {
         format!("todoers:test:cdc:{}:{}:{label}", std::process::id(), suffix)
     }
 
+    struct TempDb {
+        dir: PathBuf,
+        path: PathBuf,
+    }
+
+    impl TempDb {
+        fn new(label: &str) -> Self {
+            let id = NEXT_DB_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "todoers-cdc-consumer-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("todos_log.db");
+            Self { dir, path }
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
     fn live_config(stream_key: String) -> Config {
         Config {
             redis_url: std::env::var("REDIS_TEST_URL")
@@ -388,8 +533,15 @@ mod tests {
             start_id: "0".to_string(),
             batch_size: 100,
             block_ms: 50,
-            sqlite_path: std::path::PathBuf::from("test-todos-log.db"),
+            checkpoint_secs: 10,
+            batch_max: 100,
+            sqlite_path: PathBuf::from("test-todos-log.db"),
         }
+    }
+
+    fn sqlite_handler(path: &Path, interval: Duration, batch_max: usize) -> SqliteHandler {
+        let store = SqliteStore::open(path).unwrap();
+        SqliteHandler::new(store, interval, batch_max, SystemClock)
     }
 
     async fn cleanup(connection: &ConnectionManager, stream: &str) {
@@ -417,12 +569,16 @@ mod tests {
 
     async fn pending_count(connection: &ConnectionManager, stream: &str) -> usize {
         let mut connection = connection.clone();
-        let summary: redis::Value = redis::cmd("XPENDING")
+        let summary: redis::RedisResult<redis::Value> = redis::cmd("XPENDING")
             .arg(stream)
             .arg(CONSUMER_GROUP)
             .query_async(&mut connection)
-            .await
-            .unwrap();
+            .await;
+        let summary = match summary {
+            Ok(summary) => summary,
+            Err(error) if error.to_string().contains("NOGROUP") => return 0,
+            Err(error) => panic!("XPENDING failed: {error}"),
+        };
         match summary {
             redis::Value::Array(items) => match items.first() {
                 Some(redis::Value::Int(count)) => *count as usize,
@@ -435,45 +591,39 @@ mod tests {
         }
     }
 
-    struct CollectHandler {
-        events: Vec<(String, ChangeEvent)>,
-        fail_first: bool,
+    fn row_count(path: &Path, table: &str) -> i64 {
+        Connection::open(path)
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
     }
 
-    impl CollectHandler {
-        fn new() -> Self {
-            Self {
-                events: Vec::new(),
-                fail_first: false,
+    async fn wait_for<F, Fut>(label: &str, timeout: Duration, mut check: F)
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = bool>,
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if check().await {
+                return;
             }
-        }
-
-        fn flaky() -> Self {
-            Self {
-                events: Vec::new(),
-                fail_first: true,
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {label}");
             }
-        }
-    }
-
-    impl ChangeHandler for CollectHandler {
-        async fn handle(&mut self, entry_id: &str, event: &ChangeEvent) -> Result<(), String> {
-            if self.fail_first {
-                self.fail_first = false;
-                return Err("simulated handler failure".to_string());
-            }
-            self.events.push((entry_id.to_string(), event.clone()));
-            Ok(())
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
-    async fn replay_from_zero_processes_all_events_in_order_and_acks() {
+    async fn fresh_group_replays_history_in_order_acks_and_second_replay_inserts_zero() {
         let _guard = lock_live_redis().await;
         let stream = unique_stream("replay");
-        let mut config = live_config(stream.clone());
-        config.batch_size = 2;
+        let config = live_config(stream.clone());
+        let temp = TempDb::new("replay");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
@@ -482,27 +632,36 @@ mod tests {
             xadd(&admin, &stream, &event.to_fields()).await;
         }
 
-        let mut consumer = Consumer::connect(config).await.unwrap();
-        consumer.ensure_group().await.unwrap();
-        let mut handler = CollectHandler::new();
-        let mut counters = ConsumerCounters::default();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let mut handler = sqlite_handler(&temp.path, Duration::from_millis(50), 100);
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
 
-        // Batch size 2: first read returns 2 entries, second returns the last.
-        let first = consumer.read_group(">", Some(10)).await.unwrap();
-        assert_eq!(first.len(), 2);
-        consumer
-            .process_entries(first, &mut handler, &mut counters)
-            .await
-            .unwrap();
-        let second = consumer.read_group(">", Some(10)).await.unwrap();
-        assert_eq!(second.len(), 1);
-        consumer
-            .process_entries(second, &mut handler, &mut counters)
-            .await
-            .unwrap();
+        wait_for(
+            "3 rows committed and ACKed",
+            Duration::from_secs(5),
+            || async {
+                row_count(&temp.path, "todos_log") == 3 && pending_count(&admin, &stream).await == 0
+            },
+        )
+        .await;
 
-        let ids: Vec<u64> = handler.events.iter().map(|(_, e)| e.todo_id).collect();
-        assert_eq!(ids, vec![1, 2, 3]);
+        let conn = Connection::open(&temp.path).unwrap();
+        let ordered: Vec<i64> = conn
+            .prepare("SELECT todo_id FROM todos_log ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(ordered, vec![1, 2, 3]);
+
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             counters,
             ConsumerCounters {
@@ -512,18 +671,58 @@ mod tests {
             }
         );
         assert_eq!(pending_count(&admin, &stream).await, 0);
-        let blocked = consumer.read_group(">", Some(20)).await.unwrap();
-        assert!(blocked.is_empty());
+
+        // Second full replay: reset the group to 0 and run again against the
+        // same SQLite file. Every entry is absorbed as a duplicate, ACKed,
+        // and the row count stays identical.
+        let mut admin_conn = admin.clone();
+        let _: String = redis::cmd("XGROUP")
+            .arg("SETID")
+            .arg(&stream)
+            .arg(CONSUMER_GROUP)
+            .arg("0")
+            .query_async(&mut admin_conn)
+            .await
+            .unwrap();
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer2 = Consumer::connect(config.clone()).await.unwrap();
+        let mut handler2 = sqlite_handler(&temp.path, Duration::from_secs(60), 100);
+        let task2 = tokio::spawn(async move { consumer2.run(&mut handler2, shutdown_rx).await });
+        wait_for("redelivery pending", Duration::from_secs(5), || async {
+            pending_count(&admin, &stream).await == 3
+        })
+        .await;
+        // Let the read loop buffer all three delivered entries, then flush on
+        // shutdown; update replays are all duplicates.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        shutdown_tx.send(true).unwrap();
+        let counters2 = tokio::time::timeout(Duration::from_secs(2), task2)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            counters2,
+            ConsumerCounters {
+                processed: 3,
+                malformed: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(row_count(&temp.path, "todos_log"), 3);
+        assert_eq!(pending_count(&admin, &stream).await, 0);
 
         cleanup(&admin, &stream).await;
     }
 
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
-    async fn pending_entries_are_redelivered_on_restart_and_acked_entries_are_not() {
+    async fn crash_after_commit_before_ack_redelivers_and_absorbs_duplicates() {
         let _guard = lock_live_redis().await;
-        let stream = unique_stream("pending");
+        let stream = unique_stream("after_commit");
         let config = live_config(stream.clone());
+        let temp = TempDb::new("after_commit");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
@@ -532,61 +731,116 @@ mod tests {
             xadd(&admin, &stream, &event.to_fields()).await;
         }
 
-        // Create the group, then simulate a crash after delivery but before
-        // ACK: read with XREADGROUP and never acknowledge.
+        // Simulate a consumer that reads, commits to SQLite, then dies before
+        // XACK: entries stay pending in Redis.
         let consumer0 = Consumer::connect(config.clone()).await.unwrap();
         consumer0.ensure_group().await.unwrap();
-        let mut admin_conn = admin.clone();
-        let delivered: Option<StreamReadReply> = redis::cmd("XREADGROUP")
-            .arg("GROUP")
-            .arg(CONSUMER_GROUP)
-            .arg(&config.consumer_name)
-            .arg("COUNT")
-            .arg(10)
-            .arg("STREAMS")
-            .arg(&stream)
-            .arg(">")
-            .query_async(&mut admin_conn)
-            .await
-            .unwrap();
-        assert_eq!(delivered.unwrap().keys[0].ids.len(), 2);
+        let entries = consumer0.read_group(">", None, 10).await.unwrap();
+        assert_eq!(entries.len(), 2);
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 100);
+        for entry in &entries {
+            ingest_entry(entry, &mut handler);
+        }
+        let outcome = handler.checkpoint().await.unwrap();
+        assert_eq!(outcome.events.inserted, 2);
+        assert_eq!(row_count(&temp.path, "todos_log"), 2);
         assert_eq!(pending_count(&admin, &stream).await, 2);
+        drop(handler);
+        drop(consumer0);
 
-        // Restart: the pending drain delivers those two entries in order
-        // without reading new ones, and ACKs them.
-        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
-        let mut handler = CollectHandler::new();
-        let mut counters = ConsumerCounters::default();
-        let pending = consumer.read_group("0", None).await.unwrap();
-        assert_eq!(pending.len(), 2);
-        consumer
-            .process_entries(pending, &mut handler, &mut counters)
+        // Restart: pending entries redeliver, commit as duplicates, and ACK.
+        // batch_size=1 makes the pending drain page through the PEL with its
+        // cursor instead of re-reading already-buffered entries.
+        let mut restart_config = config.clone();
+        restart_config.batch_size = 1;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(restart_config).await.unwrap();
+        let mut handler2 = sqlite_handler(&temp.path, Duration::from_secs(60), 100);
+        let task = tokio::spawn(async move { consumer.run(&mut handler2, shutdown_rx).await });
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
             .await
+            .expect("shutdown must be prompt")
+            .unwrap()
             .unwrap();
         assert_eq!(
-            handler
-                .events
-                .iter()
-                .map(|(_, e)| e.todo_id)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
+            counters,
+            ConsumerCounters {
+                processed: 2,
+                malformed: 0,
+                failed: 0
+            }
         );
+        assert_eq!(row_count(&temp.path, "todos_log"), 2);
         assert_eq!(pending_count(&admin, &stream).await, 0);
-        // No pending left: a second drain returns nothing, and a new read
-        // does not reprocess the already-ACKed entries.
-        assert!(consumer.read_group("0", None).await.unwrap().is_empty());
-        assert!(consumer.read_group(">", Some(20)).await.unwrap().is_empty());
-        assert_eq!(handler.events.len(), 2);
 
         cleanup(&admin, &stream).await;
     }
 
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
-    async fn poison_entry_is_logged_counted_acked_and_does_not_stop_later_entries() {
+    async fn crash_before_commit_redelivers_and_inserts_exactly_once() {
         let _guard = lock_live_redis().await;
-        let stream = unique_stream("poison");
+        let stream = unique_stream("before_commit");
         let config = live_config(stream.clone());
+        let temp = TempDb::new("before_commit");
+        let admin = connect_redis(&config).await.unwrap();
+        cleanup(&admin, &stream).await;
+
+        let event = sample_event(1, ChangeOp::Created, 2100);
+        xadd(&admin, &stream, &event.to_fields()).await;
+
+        // Open the store first so the schema exists for row-count probes.
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 1);
+
+        // Read (making the entry pending) then crash without checkpointing.
+        let consumer0 = Consumer::connect(config.clone()).await.unwrap();
+        consumer0.ensure_group().await.unwrap();
+        let entries = consumer0.read_group(">", None, 10).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(pending_count(&admin, &stream).await, 1);
+        assert_eq!(row_count(&temp.path, "todos_log"), 0);
+        drop(consumer0);
+
+        // Restart with a size-1 batch trigger; the redelivered entry lands once.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
+        wait_for(
+            "row committed and ACKed",
+            Duration::from_secs(5),
+            || async {
+                row_count(&temp.path, "todos_log") == 1 && pending_count(&admin, &stream).await == 0
+            },
+        )
+        .await;
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            counters,
+            ConsumerCounters {
+                processed: 1,
+                malformed: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(row_count(&temp.path, "todos_log"), 1);
+
+        cleanup(&admin, &stream).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn malformed_entries_land_in_dead_letter_without_blocking_valid_ones() {
+        let _guard = lock_live_redis().await;
+        let stream = unique_stream("deadletter");
+        let config = live_config(stream.clone());
+        let temp = TempDb::new("deadletter");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
@@ -608,25 +862,30 @@ mod tests {
         let valid2 = sample_event(2, ChangeOp::Updated, 3002);
         xadd(&admin, &stream, &valid2.to_fields()).await;
 
-        let mut consumer = Consumer::connect(config).await.unwrap();
-        consumer.ensure_group().await.unwrap();
-        let mut handler = CollectHandler::new();
-        let mut counters = ConsumerCounters::default();
-        let entries = consumer.read_group(">", Some(10)).await.unwrap();
-        assert_eq!(entries.len(), 4);
-        consumer
-            .process_entries(entries, &mut handler, &mut counters)
-            .await
-            .unwrap();
+        // Batch max 4 so the fourth entry triggers one checkpoint containing
+        // both valid events and both dead letters.
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 4);
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
 
-        assert_eq!(
-            handler
-                .events
-                .iter()
-                .map(|(_, e)| e.todo_id)
-                .collect::<Vec<_>>(),
-            vec![1, 2]
-        );
+        wait_for(
+            "2 valid + 2 dead letters committed",
+            Duration::from_secs(5),
+            || async {
+                row_count(&temp.path, "todos_log") == 2
+                    && row_count(&temp.path, "todos_log_dead_letter") == 2
+                    && pending_count(&admin, &stream).await == 0
+            },
+        )
+        .await;
+
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
         assert_eq!(
             counters,
             ConsumerCounters {
@@ -635,6 +894,79 @@ mod tests {
                 failed: 0
             }
         );
+
+        let conn = Connection::open(&temp.path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT stream_id, raw_fields, reason FROM todos_log_dead_letter ORDER BY rowid",
+            )
+            .unwrap();
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].1.contains("op=created"), "{}", rows[0].1);
+        assert!(
+            rows[0].2.contains("missing field: time_minutes"),
+            "{}",
+            rows[0].2
+        );
+        assert!(rows[1].1.contains("op=postponed"), "{}", rows[1].1);
+        assert!(
+            rows[1].2.contains("unknown change op: postponed"),
+            "{}",
+            rows[1].2
+        );
+
+        cleanup(&admin, &stream).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn graceful_shutdown_flushes_partial_buffer_before_exit() {
+        let _guard = lock_live_redis().await;
+        let stream = unique_stream("shutdown_flush");
+        let config = live_config(stream.clone());
+        let temp = TempDb::new("shutdown_flush");
+        let admin = connect_redis(&config).await.unwrap();
+        cleanup(&admin, &stream).await;
+
+        for index in 1..=2u64 {
+            let event = sample_event(index, ChangeOp::Created, 4000 + index as i64);
+            xadd(&admin, &stream, &event.to_fields()).await;
+        }
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 100);
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
+
+        wait_for(
+            "entries delivered and buffered",
+            Duration::from_secs(5),
+            || async { pending_count(&admin, &stream).await == 2 },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(row_count(&temp.path, "todos_log"), 0);
+
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            counters,
+            ConsumerCounters {
+                processed: 2,
+                malformed: 0,
+                failed: 0
+            }
+        );
+        assert_eq!(row_count(&temp.path, "todos_log"), 2);
         assert_eq!(pending_count(&admin, &stream).await, 0);
 
         cleanup(&admin, &stream).await;
@@ -642,49 +974,101 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
-    async fn handler_failure_leaves_entry_pending_and_succeeds_on_a_later_pass() {
+    async fn trickle_event_checkpoints_within_interval() {
         let _guard = lock_live_redis().await;
-        let stream = unique_stream("ack");
+        let stream = unique_stream("trickle");
         let config = live_config(stream.clone());
+        let temp = TempDb::new("trickle");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
-        let event = sample_event(9, ChangeOp::Completed, 4000);
+        let event = sample_event(1, ChangeOp::Created, 4500);
         xadd(&admin, &stream, &event.to_fields()).await;
 
-        let mut consumer = Consumer::connect(config).await.unwrap();
-        consumer.ensure_group().await.unwrap();
-        let mut counters = ConsumerCounters::default();
-        let mut flaky = CollectHandler::flaky();
-        let entries = consumer.read_group(">", Some(10)).await.unwrap();
-        consumer
-            .process_entries(entries, &mut flaky, &mut counters)
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let mut handler = sqlite_handler(&temp.path, Duration::from_millis(150), 100);
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
+
+        wait_for(
+            "timer checkpoint within interval",
+            Duration::from_secs(3),
+            || async {
+                row_count(&temp.path, "todos_log") == 1 && pending_count(&admin, &stream).await == 0
+            },
+        )
+        .await;
+
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
             .await
+            .expect("shutdown must be prompt")
+            .unwrap()
             .unwrap();
         assert_eq!(
             counters,
             ConsumerCounters {
-                processed: 0,
+                processed: 1,
                 malformed: 0,
-                failed: 1
+                failed: 0
             }
         );
-        assert!(flaky.events.is_empty());
-        assert_eq!(pending_count(&admin, &stream).await, 1);
 
-        // Later pass (e.g. restart pending drain): the entry is redelivered
-        // and ACKed only after the handler succeeds.
-        let mut handler = CollectHandler::new();
-        let pending = consumer.read_group("0", None).await.unwrap();
-        assert_eq!(pending.len(), 1);
-        consumer
-            .process_entries(pending, &mut handler, &mut counters)
-            .await
+        cleanup(&admin, &stream).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
+    async fn sqlite_failure_leaves_entries_pending_and_retry_recovers_without_loss() {
+        let _guard = lock_live_redis().await;
+        let stream = unique_stream("failure");
+        let config = live_config(stream.clone());
+        let temp = TempDb::new("failure");
+        let admin = connect_redis(&config).await.unwrap();
+        cleanup(&admin, &stream).await;
+
+        for index in 1..=2u64 {
+            let event = sample_event(index, ChangeOp::Created, 5000 + index as i64);
+            xadd(&admin, &stream, &event.to_fields()).await;
+        }
+
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 1);
+        let admin_db = Connection::open(&temp.path).unwrap();
+        admin_db
+            .execute_batch(
+                "CREATE TRIGGER fail_insert BEFORE INSERT ON todos_log
+                 BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;",
+            )
             .unwrap();
-        assert_eq!(counters.processed, 1);
-        assert_eq!(handler.events.len(), 1);
-        assert_eq!(handler.events[0].1.todo_id, 9);
-        assert_eq!(pending_count(&admin, &stream).await, 0);
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut consumer = Consumer::connect(config.clone()).await.unwrap();
+        let task = tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await });
+
+        wait_for("entries pending", Duration::from_secs(5), || async {
+            pending_count(&admin, &stream).await == 2
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(row_count(&temp.path, "todos_log"), 0);
+        assert_eq!(pending_count(&admin, &stream).await, 2);
+
+        admin_db.execute_batch("DROP TRIGGER fail_insert;").unwrap();
+        wait_for("recovery commits both", Duration::from_secs(5), || async {
+            row_count(&temp.path, "todos_log") == 2 && pending_count(&admin, &stream).await == 0
+        })
+        .await;
+
+        shutdown_tx.send(true).unwrap();
+        let counters = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("shutdown must be prompt")
+            .unwrap()
+            .unwrap();
+        assert_eq!(counters.processed, 2);
+        assert_eq!(counters.malformed, 0);
+        assert!(counters.failed >= 1);
+        assert_eq!(row_count(&temp.path, "todos_log"), 2);
 
         cleanup(&admin, &stream).await;
     }
@@ -696,35 +1080,35 @@ mod tests {
         let stream = unique_stream("dollar");
         let mut config = live_config(stream.clone());
         config.start_id = "$".to_string();
+        let temp = TempDb::new("dollar");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
         for index in 1..=2u64 {
-            let event = sample_event(index, ChangeOp::Created, 5000 + index as i64);
+            let event = sample_event(index, ChangeOp::Created, 6000 + index as i64);
             xadd(&admin, &stream, &event.to_fields()).await;
         }
 
-        let mut consumer = Consumer::connect(config).await.unwrap();
+        let consumer = Consumer::connect(config).await.unwrap();
         consumer.ensure_group().await.unwrap();
-        let mut handler = CollectHandler::new();
-        let mut counters = ConsumerCounters::default();
-        assert!(consumer.read_group(">", Some(20)).await.unwrap().is_empty());
-
-        let fresh = sample_event(3, ChangeOp::Created, 5010);
-        xadd(&admin, &stream, &fresh.to_fields()).await;
-        let entries = consumer.read_group(">", Some(20)).await.unwrap();
-        consumer
-            .process_entries(entries, &mut handler, &mut counters)
-            .await
-            .unwrap();
-        assert_eq!(
-            handler
-                .events
-                .iter()
-                .map(|(_, e)| e.todo_id)
-                .collect::<Vec<_>>(),
-            vec![3]
+        assert!(
+            consumer
+                .read_group(">", Some(20), 10)
+                .await
+                .unwrap()
+                .is_empty()
         );
+
+        let fresh = sample_event(3, ChangeOp::Created, 6010);
+        xadd(&admin, &stream, &fresh.to_fields()).await;
+        let entries = consumer.read_group(">", Some(20), 10).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 1);
+        ingest_entry(&entries[0], &mut handler);
+        let outcome = handler.checkpoint().await.unwrap();
+        assert_eq!(outcome.events.inserted, 1);
+        consumer.ack_many(&outcome.acked_ids).await.unwrap();
+        assert_eq!(row_count(&temp.path, "todos_log"), 1);
         assert_eq!(pending_count(&admin, &stream).await, 0);
 
         cleanup(&admin, &stream).await;
@@ -734,15 +1118,16 @@ mod tests {
     #[ignore = "requires a live Redis at REDIS_TEST_URL (default 127.0.0.1:6379)"]
     async fn graceful_shutdown_during_block_returns_promptly_with_counters() {
         let _guard = lock_live_redis().await;
-        let stream = unique_stream("shutdown");
+        let stream = unique_stream("shutdown_block");
         let mut config = live_config(stream.clone());
         config.block_ms = 5000;
+        let temp = TempDb::new("shutdown_block");
         let admin = connect_redis(&config).await.unwrap();
         cleanup(&admin, &stream).await;
 
         let mut consumer = Consumer::connect(config).await.unwrap();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let mut handler = LoggingHandler::new();
+        let mut handler = sqlite_handler(&temp.path, Duration::from_secs(60), 100);
         let task =
             tokio::spawn(async move { consumer.run(&mut handler, shutdown_rx).await.unwrap() });
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -9,13 +9,21 @@ use std::path::PathBuf;
 use todo_domain::CHANGES_STREAM;
 
 /// Fixed consumer group name on the CDC stream.
-pub const CONSUMER_GROUP: &str = "cdc-consumer";
+///
+/// Feature 021-02 moves the sink to its own group. The 020 logging consumer
+/// already ACKed historical entries under `cdc-consumer`; reusing that group
+/// would silently skip that history. Starting `cdc-sqlite` at `0` replays the
+/// whole stream into SQLite on first deployment. The old group is left in
+/// place (deleting it is a manual Redis operation, not code).
+pub const CONSUMER_GROUP: &str = "cdc-sqlite";
 
 /// Default Redis stream key holding the change events.
 pub const DEFAULT_STREAM_KEY: &str = CHANGES_STREAM;
 pub const DEFAULT_START_ID: &str = "0";
 pub const DEFAULT_BATCH_SIZE: usize = 100;
 pub const DEFAULT_BLOCK_MS: usize = 5000;
+pub const DEFAULT_CHECKPOINT_SECS: usize = 10;
+pub const DEFAULT_BATCH_MAX: usize = 100;
 
 /// Consumer runtime configuration, parsed from the environment once at
 /// startup.
@@ -28,6 +36,8 @@ pub struct Config {
     pub start_id: String,
     pub batch_size: usize,
     pub block_ms: usize,
+    pub checkpoint_secs: usize,
+    pub batch_max: usize,
     pub sqlite_path: PathBuf,
 }
 
@@ -94,6 +104,12 @@ impl Config {
         let batch_size =
             parse_positive("CDC_BATCH_SIZE", get("CDC_BATCH_SIZE"), DEFAULT_BATCH_SIZE)?;
         let block_ms = parse_positive("CDC_BLOCK_MS", get("CDC_BLOCK_MS"), DEFAULT_BLOCK_MS)?;
+        let checkpoint_secs = parse_positive(
+            "CDC_CHECKPOINT_SECS",
+            get("CDC_CHECKPOINT_SECS"),
+            DEFAULT_CHECKPOINT_SECS,
+        )?;
+        let batch_max = parse_positive("CDC_BATCH_MAX", get("CDC_BATCH_MAX"), DEFAULT_BATCH_MAX)?;
 
         let home = get("HOME")
             .filter(|value| !value.trim().is_empty())
@@ -126,6 +142,8 @@ impl Config {
             start_id,
             batch_size,
             block_ms,
+            checkpoint_secs,
+            batch_max,
             sqlite_path,
         })
     }
@@ -223,6 +241,8 @@ mod tests {
         assert_eq!(config.start_id, "0");
         assert_eq!(config.batch_size, 100);
         assert_eq!(config.block_ms, 5000);
+        assert_eq!(config.checkpoint_secs, 10);
+        assert_eq!(config.batch_max, 100);
         assert!(!config.consumer_name.is_empty());
         assert!(config.sqlite_path.ends_with("todos_log.db"));
     }
@@ -237,6 +257,8 @@ mod tests {
             ("CDC_START_ID", "$"),
             ("CDC_BATCH_SIZE", "25"),
             ("CDC_BLOCK_MS", "250"),
+            ("CDC_CHECKPOINT_SECS", "3"),
+            ("CDC_BATCH_MAX", "25"),
             ("CDC_SQLITE_PATH", "/tmp/todos_test.db"),
         ])
         .unwrap();
@@ -247,6 +269,8 @@ mod tests {
         assert_eq!(config.start_id, "$");
         assert_eq!(config.batch_size, 25);
         assert_eq!(config.block_ms, 250);
+        assert_eq!(config.checkpoint_secs, 3);
+        assert_eq!(config.batch_max, 25);
         assert_eq!(config.sqlite_path, PathBuf::from("/tmp/todos_test.db"));
     }
 
@@ -288,6 +312,10 @@ mod tests {
             ("CDC_BATCH_SIZE", "nope", "CDC_BATCH_SIZE"),
             ("CDC_BLOCK_MS", "0", "CDC_BLOCK_MS"),
             ("CDC_BLOCK_MS", "1.5", "CDC_BLOCK_MS"),
+            ("CDC_CHECKPOINT_SECS", "0", "CDC_CHECKPOINT_SECS"),
+            ("CDC_CHECKPOINT_SECS", "nope", "CDC_CHECKPOINT_SECS"),
+            ("CDC_BATCH_MAX", "0", "CDC_BATCH_MAX"),
+            ("CDC_BATCH_MAX", "-5", "CDC_BATCH_MAX"),
             ("CDC_STREAM_KEY", "   ", "CDC_STREAM_KEY"),
             ("CDC_CONSUMER_NAME", "", "CDC_CONSUMER_NAME"),
             ("CDC_START_ID", "latest", "CDC_START_ID"),

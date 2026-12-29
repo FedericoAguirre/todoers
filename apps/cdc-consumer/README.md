@@ -1,29 +1,49 @@
 # cdc-consumer
 
 Rust binary that reads the Todoers CDC stream `todo:changes` through the Redis
-consumer group `cdc-consumer`. Feature 020 provides only the reliable read
-loop and the `ChangeHandler` seam; the analytical sink and BI layer are a
-later feature and will plug into that trait.
+consumer group `cdc-sqlite` and persists events into SQLite (`todos_log`) in
+batch checkpoints. Feature 020 built the reliable read loop and `ChangeHandler`
+seam; 021-02 replaces the logging placeholder with `SqliteHandler` and
+dead-letters malformed entries into `todos_log_dead_letter`.
+
+The group changed from 020's `cdc-consumer` because that group already ACKed
+the historical stream; `cdc-sqlite` starts at `CDC_START_ID` (default `0`) so
+the first deployment replays the full stream into SQLite. The old group is
+left in place.
 
 ## Contract
 
-- **At-least-once, not exactly-once.** An entry is `XACK`ed only after the
-  handler returns `Ok(())`. A handler error leaves the entry pending, so it is
-  redelivered on the next pending drain (restart) or later pass. The future
-  sink must be idempotent keyed by the stream entry ID (or `todo_id +
-  version`).
+- **At-least-once with batch checkpoints.** `SqliteHandler` buffers parsed
+  events and malformed dead letters, then commits the buffer in one SQLite
+  transaction when `CDC_BATCH_MAX` entries are reached, `CDC_CHECKPOINT_SECS`
+  elapse since the first buffered entry, or on graceful shutdown. The read
+  loop `XACK`s exactly the committed stream IDs only after the commit succeeds
+  — never before, and never IDs still buffered.
+- **Idempotent inserts.** Both tables use `INSERT OR IGNORE` on `stream_id`.
+  A crash between commit and ACK redelivers the batch, which is absorbed as
+  duplicates; a crash before commit redelivers entries not yet in SQLite.
 - **Poison entries** (schema-v1 parse/validation failure) are logged with
-  their stream ID and reason, counted, and ACKed so one bad entry cannot block
-  the group forever. The log line is the audit trail.
+  their stream ID and reason, written to `todos_log_dead_letter` (raw fields +
+  reason) in the same checkpoint transaction as valid events, and ACKed with
+  the batch so one bad entry cannot block valid ones.
 - **Pending recovery first.** On startup the consumer drains its own pending
-  entries (`XREADGROUP` ID `0`) before reading new entries (`>`).
+  entries with `XREADGROUP` history IDs, paging through the PEL with a cursor,
+  before reading new entries (`>`).
+- **Failure policy.** A SQLite checkpoint failure retains the buffer, ACKs
+  nothing, logs the error, pauses new reads with backoff and retries until a
+  checkpoint succeeds. The buffer has a hard cap of `10 × CDC_BATCH_MAX` as a
+  backpressure guard; pending entries in Redis are the durable buffer.
+- **Off the async worker.** Blocking SQLite work runs in `spawn_blocking`, so
+  `BLOCK` reads and SIGINT/SIGTERM handling stay responsive.
 - **Order and time.** Entries are processed sequentially in Redis stream-ID
-  order. Event durations use the event `ts` field (epoch milliseconds UTC).
+  order. Event durations use the event `ts` field (epoch milliseconds UTC);
+  `ingested_at_ms` uses the consumer clock at checkpoint time.
 - **No data writes.** The consumer never writes TODO hashes or appends to the
   stream; its only Redis writes are consumer-group bookkeeping (`XGROUP` and
   `XACK`).
-- **Shutdown.** SIGINT/SIGTERM stops reading, finishes the current batch and
-  ACKs its successes, logs final counters, and exits 0.
+- **Shutdown.** SIGINT/SIGTERM stops reading, checkpoints the partial buffer
+  (ACKing only after commit), logs final counters, and exits 0. A failed
+  shutdown checkpoint exits non-zero and leaves entries pending for redelivery.
 
 ## Configuration
 
@@ -32,16 +52,20 @@ later feature and will plug into that trait.
 | `REDIS_URL` | `redis://127.0.0.1:6379` | Redis URL |
 | `REDIS_DB` | `0` | Redis database index (`1` development, `0` Pi) |
 | `CDC_STREAM_KEY` | `todo:changes` | Stream key (overridable for tests) |
-| `CDC_CONSUMER_NAME` | hostname | Consumer name inside group `cdc-consumer` |
+| `CDC_CONSUMER_NAME` | hostname | Consumer name inside group `cdc-sqlite` |
 | `CDC_START_ID` | `0` | Group starting position on first creation (`0` replays history, `$` skips it) |
 | `CDC_BATCH_SIZE` | `100` | Maximum entries per `XREADGROUP` |
 | `CDC_BLOCK_MS` | `5000` | `BLOCK` timeout in milliseconds |
+| `CDC_SQLITE_PATH` | `~/todos_log.db` | SQLite database path (parent directory must exist) |
+| `CDC_CHECKPOINT_SECS` | `10` | Checkpoint interval in seconds from the first buffered entry |
+| `CDC_BATCH_MAX` | `100` | Maximum entries buffered before a size-triggered checkpoint |
 
 Run locally against the development Redis (Database 1):
 
 ```bash
 export REDIS_URL=redis://127.0.0.1:6379
 export REDIS_DB=1
+export CDC_SQLITE_PATH=/path/to/todos_log.db
 cargo run -p cdc-consumer
 ```
 

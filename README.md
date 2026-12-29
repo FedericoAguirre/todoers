@@ -15,7 +15,7 @@ todoers/
     todo-domain/             # shared Todo model + CDC ChangeEvent schema v1 + stream key
   apps/
     todoers/                 # Axum + HTMX web app (the original app)
-    cdc-consumer/            # reads todo:changes through a consumer group
+    cdc-consumer/            # reads todo:changes and sinks it into SQLite
 ```
 
 Apps never depend on apps: `apps/todoers` and `apps/cdc-consumer` share only `crates/todo-domain`. The domain crate has no Axum, HTTP or Redis-client dependency. Schema changes start there so producer and consumer compile against the same types and change in the same pull request. Each app keeps its own package version, release artifact and deploy path: shipping the consumer does not redeploy the web app on the Pi, and vice versa.
@@ -33,21 +33,24 @@ cargo run -p cdc-consumer             # CDC consumer in a second terminal
 
 ### CDC consumer (`apps/cdc-consumer`)
 
-The consumer reads the `todo:changes` stream through the Redis consumer group `cdc-consumer` and currently logs each event as one structured line (the placeholder `ChangeHandler`; the future analytical sink plugs into that seam). Configuration by environment:
+The consumer reads the `todo:changes` stream through the Redis consumer group `cdc-sqlite` and persists every event into SQLite (`todos_log`) in batch checkpoints. The group changed from 020's `cdc-consumer` because that group already ACKed the historical stream; `cdc-sqlite` starts at `CDC_START_ID` (default `0`) so first deployment replays the full history into the analytical store. Configuration by environment:
 
 | Variable | Default | Meaning |
 | - | - | - |
 | `REDIS_URL` | `redis://127.0.0.1:6379` | Redis URL |
 | `REDIS_DB` | `0` | Redis database index (`1` development, `0` Pi production) |
 | `CDC_STREAM_KEY` | `todo:changes` | Stream key (overridable for tests) |
-| `CDC_CONSUMER_NAME` | hostname | Consumer name inside group `cdc-consumer` |
+| `CDC_CONSUMER_NAME` | hostname | Consumer name inside group `cdc-sqlite` |
 | `CDC_START_ID` | `0` | Group starting position on first creation (`0` replays all history; `$` skips history) |
 | `CDC_BATCH_SIZE` | `100` | Maximum entries per `XREADGROUP` |
 | `CDC_BLOCK_MS` | `5000` | `BLOCK` timeout in milliseconds |
+| `CDC_SQLITE_PATH` | `~/todos_log.db` | SQLite database path (parent directory must exist; fail-fast if it cannot open) |
+| `CDC_CHECKPOINT_SECS` | `10` | Checkpoint interval in seconds from the first buffered entry |
+| `CDC_BATCH_MAX` | `100` | Maximum entries buffered before a size-triggered checkpoint |
 
 `CDC_START_ID` only applies when the group is first created (`XGROUP CREATE ... MKSTREAM`); an existing group keeps its cursor. Delete the group or use a fresh stream key to change the starting position.
 
-**At-least-once / replay contract.** On startup the consumer drains its own pending entries (`XREADGROUP` ID `0`) before reading new entries (`>`), so a crash mid-batch resumes instead of skipping. An entry is `XACK`ed only after the handler succeeds; a handler failure leaves it pending for redelivery, which means delivery is at-least-once (a future sink must be idempotent by stream entry ID). A malformed entry that fails schema-v1 validation is logged with its stream ID and reason, counted, and ACKed so a poison entry never blocks the group; the log line is the audit trail. Entries are processed sequentially in stream-ID order. SIGINT/SIGTERM cancels a blocking read, finishes the current batch and ACKs its successes, prints final counters, and exits 0. The consumer never modifies TODO data or appends to the stream: its only Redis writes are consumer-group bookkeeping (`XGROUP` and `XACK`).
+**At-least-once / batch checkpoint contract.** The handler buffers parsed events and malformed dead letters, then commits the buffer in one SQLite transaction when `CDC_BATCH_MAX` entries are reached, `CDC_CHECKPOINT_SECS` elapse since the first buffered entry, or on graceful shutdown. The `XACK` for exactly the committed stream IDs happens only after the commit; inserts use `INSERT OR IGNORE` on `stream_id`, so redelivery after a crash between commit and ACK is absorbed without duplicates. On startup the consumer drains its own pending entries with `XREADGROUP` history IDs (paging through the PEL with a cursor, since uncommitted entries stay pending) before reading new entries (`>`), and a checkpoint failure keeps the buffer intact, ACKs nothing, pauses new reads and retries until SQLite accepts the transaction. A malformed entry that fails schema-v1 validation is logged with its stream ID and reason and written to `todos_log_dead_letter` in the same checkpoint transaction, then ACKed with the batch, so a poison entry never blocks valid entries. Each checkpoint logs batch size, inserted vs duplicate-ignored counts, dead-lettered count and duration. Entries are processed sequentially in stream-ID order. SIGINT/SIGTERM cancels a blocking read, checkpoints the partial batch, prints final counters, and exits 0. The consumer never modifies TODO data or appends to the stream: its only Redis writes are consumer-group bookkeeping (`XGROUP` and `XACK`).
 
 Example Pi systemd unit (documented only — `scripts/deploy.sh` installs only the web app; install the consumer separately when needed). Keep the environment in `/etc/cdc-consumer.env` with `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=0`; journal output is available with `journalctl -u cdc-consumer -f`:
 
