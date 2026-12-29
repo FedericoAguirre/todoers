@@ -8,3 +8,6 @@ description = "Reads the Todoers CDC stream todo:changes through a consumer grou
 tokio.workspace = true
 redis.workspace = true
 todo-domain.workspace = true
+# Pinned to 0.40.x: last rusqlite line supporting SQLite 3.34.1 (the Pi's
+# system libsqlite3, linked without `bundled`). 0.41+ requires >= 3.45.3.
+rusqlite = "0.40"

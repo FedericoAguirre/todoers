@@ -9,7 +9,9 @@
 pub mod config;
 pub mod consumer;
 pub mod handler;
+pub mod store;
 
 pub use config::Config;
 pub use consumer::{Consumer, ConsumerCounters};
 pub use handler::{ChangeHandler, HandlerCounters, LoggingHandler};
+pub use store::{InsertStats, SqliteStore, StoreError};
