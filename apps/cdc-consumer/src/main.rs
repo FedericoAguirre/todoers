@@ -1,8 +1,10 @@
-use cdc_consumer::{Config, Consumer, LoggingHandler};
+use std::time::Duration;
+
+use cdc_consumer::{Config, Consumer, SqliteHandler, SqliteStore, SystemClock};
 use tokio::sync::watch;
 
 /// SIGINT/SIGTERM trigger; the spawned task flips the watch channel so a
-/// blocking read is cancelled and the current batch always finishes its ACKs.
+/// blocking read is cancelled and the current batch always finishes.
 async fn shutdown_signal() {
     let ctrl_c = async {
         if let Err(error) = tokio::signal::ctrl_c().await {
@@ -42,6 +44,14 @@ async fn main() {
         }
     };
 
+    let store = match SqliteStore::open(&config.sqlite_path) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("cdc-consumer failed to open SQLite store: {error}");
+            std::process::exit(1);
+        }
+    };
+
     let mut consumer = match Consumer::connect(config).await {
         Ok(consumer) => consumer,
         Err(error) => {
@@ -52,7 +62,7 @@ async fn main() {
 
     let config = consumer.config().clone();
     println!(
-        "cdc-consumer starting stream={} group={} consumer={} start_id={} batch_size={} block_ms={} redis_db={}",
+        "cdc-consumer starting stream={} group={} consumer={} start_id={} batch_size={} block_ms={} redis_db={} sqlite_path={} checkpoint_secs={} batch_max={}",
         config.stream_key,
         cdc_consumer::config::CONSUMER_GROUP,
         config.consumer_name,
@@ -60,6 +70,9 @@ async fn main() {
         config.batch_size,
         config.block_ms,
         config.redis_db,
+        config.sqlite_path.display(),
+        config.checkpoint_secs,
+        config.batch_max,
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -68,7 +81,12 @@ async fn main() {
         let _ = shutdown_tx.send(true);
     });
 
-    let mut handler = LoggingHandler::new();
+    let mut handler = SqliteHandler::new(
+        store,
+        Duration::from_secs(config.checkpoint_secs as u64),
+        config.batch_max,
+        SystemClock,
+    );
     match consumer.run(&mut handler, shutdown_rx).await {
         Ok(counters) => {
             println!(
