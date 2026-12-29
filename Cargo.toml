@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/todoers"]
+members = ["apps/todoers", "crates/*"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -9,6 +9,7 @@ tokio = { version = "1", features = ["full"] }
 redis = { version = "0.32", features = ["tokio-comp", "connection-manager"] }
 chrono = "0.4"
 async-trait = "0.1"
+todo-domain = { path = "crates/todo-domain" }
 
 # Smaller, slightly faster release artifact for the Raspberry Pi (015-04).
 # Trades longer release builds (including the CI cross-compile) for runtime;

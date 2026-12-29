@@ -9,6 +9,7 @@ tokio.workspace = true
 redis.workspace = true
 chrono.workspace = true
 async-trait.workspace = true
+todo-domain.workspace = true
 # Response compression (015-07): `CompressionLayer` is the standard Axum
 # middleware; nothing else in the tree compresses HTTP responses. Pure Rust
 # codecs only (gzip/deflate/br) — no native build step, so the armv6l

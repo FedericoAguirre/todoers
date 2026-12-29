@@ -25,8 +25,8 @@ use super::change_event::{
 };
 use crate::models::todo::Todo;
 
-/// The CDC event log stream.
-pub const CHANGES_STREAM: &str = "todo:changes";
+/// The CDC event log stream (defined once in the shared domain contract).
+pub use todo_domain::CHANGES_STREAM;
 /// Stable-id allocator counter (`INCR`/`INCRBY`).
 pub const ID_SEQUENCE: &str = "todo:id:seq";
 /// Baseline migration done flag (018-04).
