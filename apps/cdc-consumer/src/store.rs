@@ -47,6 +47,14 @@ pub struct InsertStats {
     pub ignored: usize,
 }
 
+/// Result of a checkpoint transaction: stats for the valid events and for
+/// the dead-letter entries written (or ignored) together in one commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CheckpointStats {
+    pub events: InsertStats,
+    pub dead_letters: InsertStats,
+}
+
 /// One synchronous SQLite store for `todos_log`.
 pub struct SqliteStore {
     conn: Connection,
@@ -176,64 +184,8 @@ impl SqliteStore {
         if batch.is_empty() {
             return Ok(InsertStats::default());
         }
-
-        let path = self.path.clone();
-        let tx = self.conn.transaction().map_err(|error| {
-            StoreError::new(format!(
-                "cannot start SQLite transaction on {}: {error}",
-                path.display()
-            ))
-        })?;
-        let stats = {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO todos_log (
-                        stream_id, v, ts_ms, op, todo_id, date, priority, todo,
-                        category, is_done, time_minutes, cloned_from, source,
-                        ingested_at_ms
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                )
-                .map_err(|error| write_error(&path, "prepare todo insert", error))?;
-
-            let mut inserted = 0usize;
-            for (stream_id, event) in batch {
-                let todo_id = u64_to_i64("todo_id", event.todo_id)?;
-                let cloned_from = event
-                    .cloned_from
-                    .map(|id| u64_to_i64("cloned_from", id))
-                    .transpose()?;
-                let changed = stmt
-                    .execute(params![
-                        stream_id,
-                        1i64,
-                        event.ts_ms,
-                        event.op.as_str(),
-                        todo_id,
-                        event.date,
-                        i64::from(event.priority),
-                        event.todo,
-                        event.category,
-                        i64::from(event.is_done),
-                        i64::from(event.time_minutes),
-                        cloned_from,
-                        event.source.as_str(),
-                        ingested_at_ms,
-                    ])
-                    .map_err(|error| write_error(&path, "insert todo event", error))?;
-                inserted += changed;
-            }
-            InsertStats {
-                inserted,
-                ignored: batch.len() - inserted,
-            }
-        };
-        tx.commit().map_err(|error| {
-            StoreError::new(format!(
-                "cannot commit SQLite transaction on {}: {error}",
-                path.display()
-            ))
-        })?;
-        Ok(stats)
+        self.insert_checkpoint(batch, &[], ingested_at_ms)
+            .map(|stats| stats.events)
     }
 
     /// Insert malformed stream entries into `todos_log_dead_letter`, one
@@ -247,6 +199,23 @@ impl SqliteStore {
         if entries.is_empty() {
             return Ok(InsertStats::default());
         }
+        self.insert_checkpoint(&[], entries, ingested_at_ms)
+            .map(|stats| stats.dead_letters)
+    }
+
+    /// Commit one checkpoint batch: valid events and malformed dead letters
+    /// are written in the **same SQLite transaction** with `INSERT OR IGNORE`
+    /// on `stream_id`, so either both tables advance or neither does. This is
+    /// the API the batch handler must use before ACKing a batch.
+    pub fn insert_checkpoint(
+        &mut self,
+        events: &[(String, ChangeEvent)],
+        dead_letters: &[(String, String, String)],
+        ingested_at_ms: i64,
+    ) -> Result<CheckpointStats, StoreError> {
+        if events.is_empty() && dead_letters.is_empty() {
+            return Ok(CheckpointStats::default());
+        }
 
         let path = self.path.clone();
         let tx = self.conn.transaction().map_err(|error| {
@@ -255,35 +224,101 @@ impl SqliteStore {
                 path.display()
             ))
         })?;
-        let stats = {
-            let mut stmt = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO todos_log_dead_letter
-                        (stream_id, raw_fields, reason, ingested_at_ms)
-                     VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(|error| write_error(&path, "prepare dead-letter insert", error))?;
-
-            let mut inserted = 0usize;
-            for (stream_id, raw_fields, reason) in entries {
-                let changed = stmt
-                    .execute(params![stream_id, raw_fields, reason, ingested_at_ms])
-                    .map_err(|error| write_error(&path, "insert dead-letter event", error))?;
-                inserted += changed;
-            }
-            InsertStats {
-                inserted,
-                ignored: entries.len() - inserted,
-            }
-        };
+        let events_stats = insert_events_tx(&tx, &path, events, ingested_at_ms)?;
+        let dead_letters_stats = insert_dead_letters_tx(&tx, &path, dead_letters, ingested_at_ms)?;
         tx.commit().map_err(|error| {
             StoreError::new(format!(
                 "cannot commit SQLite transaction on {}: {error}",
                 path.display()
             ))
         })?;
-        Ok(stats)
+        Ok(CheckpointStats {
+            events: events_stats,
+            dead_letters: dead_letters_stats,
+        })
     }
+}
+
+fn insert_events_tx(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    batch: &[(String, ChangeEvent)],
+    ingested_at_ms: i64,
+) -> Result<InsertStats, StoreError> {
+    if batch.is_empty() {
+        return Ok(InsertStats::default());
+    }
+    let mut stmt = tx
+        .prepare(
+            "INSERT OR IGNORE INTO todos_log (
+                stream_id, v, ts_ms, op, todo_id, date, priority, todo,
+                category, is_done, time_minutes, cloned_from, source,
+                ingested_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        )
+        .map_err(|error| write_error(path, "prepare todo insert", error))?;
+
+    let mut inserted = 0usize;
+    for (stream_id, event) in batch {
+        let todo_id = u64_to_i64("todo_id", event.todo_id)?;
+        let cloned_from = event
+            .cloned_from
+            .map(|id| u64_to_i64("cloned_from", id))
+            .transpose()?;
+        let changed = stmt
+            .execute(params![
+                stream_id,
+                1i64,
+                event.ts_ms,
+                event.op.as_str(),
+                todo_id,
+                event.date,
+                i64::from(event.priority),
+                event.todo,
+                event.category,
+                i64::from(event.is_done),
+                i64::from(event.time_minutes),
+                cloned_from,
+                event.source.as_str(),
+                ingested_at_ms,
+            ])
+            .map_err(|error| write_error(path, "insert todo event", error))?;
+        inserted += changed;
+    }
+    Ok(InsertStats {
+        inserted,
+        ignored: batch.len() - inserted,
+    })
+}
+
+fn insert_dead_letters_tx(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    entries: &[(String, String, String)],
+    ingested_at_ms: i64,
+) -> Result<InsertStats, StoreError> {
+    if entries.is_empty() {
+        return Ok(InsertStats::default());
+    }
+    let mut stmt = tx
+        .prepare(
+            "INSERT OR IGNORE INTO todos_log_dead_letter
+                (stream_id, raw_fields, reason, ingested_at_ms)
+             VALUES (?1, ?2, ?3, ?4)",
+        )
+        .map_err(|error| write_error(path, "prepare dead-letter insert", error))?;
+
+    let mut inserted = 0usize;
+    for (stream_id, raw_fields, reason) in entries {
+        let changed = stmt
+            .execute(params![stream_id, raw_fields, reason, ingested_at_ms])
+            .map_err(|error| write_error(path, "insert dead-letter event", error))?;
+        inserted += changed;
+    }
+    Ok(InsertStats {
+        inserted,
+        ignored: entries.len() - inserted,
+    })
 }
 
 fn write_error(path: &Path, context: &str, error: rusqlite::Error) -> StoreError {
@@ -661,6 +696,83 @@ mod tests {
                 999
             )
         );
+    }
+
+    #[test]
+    fn checkpoint_commits_events_and_dead_letters_in_one_transaction() {
+        let temp = TempDb::new("checkpoint");
+        let mut store = SqliteStore::open(&temp.path).unwrap();
+        let dead_letters = vec![(
+            "200-0".to_string(),
+            "op=postponed\n".to_string(),
+            "unknown change op: postponed".to_string(),
+        )];
+        let stats = store
+            .insert_checkpoint(&batch(), &dead_letters, 4_242)
+            .unwrap();
+        assert_eq!(
+            stats,
+            CheckpointStats {
+                events: InsertStats {
+                    inserted: 2,
+                    ignored: 0
+                },
+                dead_letters: InsertStats {
+                    inserted: 1,
+                    ignored: 0
+                },
+            }
+        );
+        assert_eq!(query_count(&store, "todos_log"), 2);
+        assert_eq!(query_count(&store, "todos_log_dead_letter"), 1);
+
+        let again = store
+            .insert_checkpoint(&batch(), &dead_letters, 5_000)
+            .unwrap();
+        assert_eq!(
+            again,
+            CheckpointStats {
+                events: InsertStats {
+                    inserted: 0,
+                    ignored: 2
+                },
+                dead_letters: InsertStats {
+                    inserted: 0,
+                    ignored: 1
+                },
+            }
+        );
+        assert_eq!(query_count(&store, "todos_log"), 2);
+        assert_eq!(query_count(&store, "todos_log_dead_letter"), 1);
+    }
+
+    #[test]
+    fn checkpoint_rolls_back_events_when_dead_letter_insert_fails() {
+        let temp = TempDb::new("checkpoint_rollback");
+        let mut store = SqliteStore::open(&temp.path).unwrap();
+        store
+            .conn
+            .execute_batch(
+                "CREATE TRIGGER fail_dead_letter BEFORE INSERT ON todos_log_dead_letter
+                 WHEN NEW.stream_id = '200-0'
+                 BEGIN SELECT RAISE(ABORT, 'simulated dead-letter failure'); END;",
+            )
+            .unwrap();
+        let dead_letters = vec![(
+            "200-0".to_string(),
+            "op=postponed\n".to_string(),
+            "unknown change op: postponed".to_string(),
+        )];
+
+        let error = store
+            .insert_checkpoint(&batch(), &dead_letters, 10)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("simulated dead-letter failure"),
+            "{error}"
+        );
+        assert_eq!(query_count(&store, "todos_log"), 0);
+        assert_eq!(query_count(&store, "todos_log_dead_letter"), 0);
     }
 
     #[test]

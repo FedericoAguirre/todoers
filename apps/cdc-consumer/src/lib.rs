@@ -14,4 +14,4 @@ pub mod store;
 pub use config::Config;
 pub use consumer::{Consumer, ConsumerCounters};
 pub use handler::{ChangeHandler, HandlerCounters, LoggingHandler};
-pub use store::{InsertStats, SqliteStore, StoreError};
+pub use store::{CheckpointStats, InsertStats, SqliteStore, StoreError};
