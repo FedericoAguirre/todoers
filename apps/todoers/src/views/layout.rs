@@ -7,12 +7,12 @@ use axum::{
 
 use super::nav_view::{self, Active};
 
-const CSS: &str = include_str!("../../static/styles.css");
-const FAVICON: &str = include_str!("../../static/favicon.svg");
-const HTMX: &[u8] = include_bytes!("../../static/htmx.min.js");
-const DOM_JS: &str = include_str!("../../static/js/dom.js");
-const TODO_JS: &str = include_str!("../../static/js/todo-form.js");
-const CATEGORY_JS: &str = include_str!("../../static/js/category-form.js");
+const CSS: &str = include_str!("../../../../static/styles.css");
+const FAVICON: &str = include_str!("../../../../static/favicon.svg");
+const HTMX: &[u8] = include_bytes!("../../../../static/htmx.min.js");
+const DOM_JS: &str = include_str!("../../../../static/js/dom.js");
+const TODO_JS: &str = include_str!("../../../../static/js/todo-form.js");
+const CATEGORY_JS: &str = include_str!("../../../../static/js/category-form.js");
 
 /// FNV-1a over the embedded bytes, evaluated at compile time. The result is a
 /// stable fingerprint for an asset URL: when the file changes, the URL changes.

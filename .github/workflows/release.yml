@@ -29,11 +29,11 @@ jobs:
 
       - name: Build armv6l binary
         if: matrix.use_cross
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --release -p todoers --target ${{ matrix.target }}
 
       - name: Build x86_64 binary
         if: ${{ !matrix.use_cross }}
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release -p todoers --target ${{ matrix.target }}
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -59,7 +59,7 @@ Run the app against it with:
 ```bash
 export REDIS_URL=redis://127.0.0.1:6379
 export REDIS_DB=1
-cargo run --release
+cargo run --release -p todoers
 ```
 
 Reset the local data at any time by recreating the volume:
@@ -82,7 +82,7 @@ The Raspberry Pi is unaffected: it keeps its own system Redis 6.2.6 on Database 
 # Build and run (listens on 0.0.0.0:3000)
 export REDIS_URL=redis://127.0.0.1:6379
 export REDIS_DB=1
-cargo run --release
+cargo run --release -p todoers
 ```
 
 Then open <http://localhost:3000>. The root path renders the Todos page for today; a specific day can be opened directly at `/?date=YYYY-MM-DD` or `/day/YYYY-MM-DD` (for example <http://localhost:3000/day/2026-11-26>). The Todos page is the default landing page.
@@ -111,7 +111,7 @@ The **Export** page (`/export`) has its own navigation entry and a date-range fo
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-cargo build --release
+cargo build --release -p todoers
 ```
 
 The release profile (`[profile.release]` in `Cargo.toml`) enables link-time optimisation, a single codegen unit and stripped symbols, so the deployed binary is smaller and marginally faster on the Pi; the trade-off is longer release builds, including the CI cross-compile. Panic behaviour stays the default `unwind`.
@@ -128,7 +128,7 @@ Cross-compilation check for the Raspberry Pi target:
 
 ```bash
 rustup target add arm-unknown-linux-gnueabihf
-cargo check --release --target arm-unknown-linux-gnueabihf
+cargo check --release -p todoers --target arm-unknown-linux-gnueabihf
 ```
 
 ### Manual end-to-end check
@@ -330,7 +330,7 @@ The Pi runs Todoers as a **systemd service** (`todoers`) backed by its own syste
 - **Dev machine**: Rust stable with the Pi target installed, and one cross-build path (the script auto-detects them in this order):
   1. `cross` with Docker running — the same toolchain CI uses (`cargo install cross --locked`);
   2. `cargo-zigbuild` with `zig` (`cargo install cargo-zigbuild`, `brew install zig`);
-  3. plain `cargo build --target arm-unknown-linux-gnueabihf` with a configured `arm-linux-gnueabihf` linker.
+  3. plain `cargo build -p todoers --target arm-unknown-linux-gnueabihf` with a configured `arm-linux-gnueabihf` linker.
 
   ```bash
   rustup target add arm-unknown-linux-gnueabihf
@@ -351,7 +351,7 @@ Copy `.env.example` to `.env` (git-ignored — never commit real credentials) an
 | `REDIS_URL` | no | `redis://127.0.0.1:6379` | Redis the systemd service connects to (the Pi's own Redis) |
 | `REDIS_DB` | no | `0` | Redis database index; production is `0`, development is `1` |
 
-The app always listens on `0.0.0.0:3000` (fixed in `src/main.rs`); there is no port variable.
+The app always listens on `0.0.0.0:3000` (fixed in `apps/todoers/src/main.rs`); there is no port variable.
 
 ### First-time installation
 
@@ -411,7 +411,7 @@ sudo systemctl restart todoers
 ### Manual deployment (without the script)
 
 ```bash
-cargo zigbuild --release --target arm-unknown-linux-gnueabihf   # or: cross build --release --target ...
+cargo zigbuild --release -p todoers --target arm-unknown-linux-gnueabihf   # or: cross build --release -p todoers --target ...
 scp target/arm-unknown-linux-gnueabihf/release/todoers pi@<host>:~/todoers
 scp scripts/pi/install-service.sh pi@<host>:~/install-service.sh
 ssh -t pi@<host> 'REDIS_URL=redis://127.0.0.1:6379 REDIS_DB=0 bash ~/install-service.sh ~/todoers'
