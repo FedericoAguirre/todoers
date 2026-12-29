@@ -32,7 +32,7 @@ TARGET="arm-unknown-linux-gnueabihf"
 BINARY="$REPO_ROOT/target/$TARGET/release/todoers"
 HELPER="$REPO_ROOT/scripts/pi/install-service.sh"
 SERVICE_NAME="todoers"
-APP_PORT="3000" # the app binds 0.0.0.0:3000 (fixed in src/main.rs)
+APP_PORT="3000" # the app binds 0.0.0.0:3000 (fixed in apps/todoers/src/main.rs)
 CI_WORKFLOW="release.yml"
 CI_ARTIFACT="todoers-armv6l"
 
@@ -188,13 +188,13 @@ if [[ "$SKIP_BUILD" -eq 1 ]]; then
 else
   if command -v cross >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     log "building with cross (Docker, same toolchain as CI)"
-    run cross build --release --target "$TARGET"
+    run cross build --release -p todoers --target "$TARGET"
   elif command -v cargo-zigbuild >/dev/null 2>&1; then
     log "building with cargo-zigbuild (zig as the cross linker)"
-    run cargo zigbuild --release --target "$TARGET"
+    run cargo zigbuild --release -p todoers --target "$TARGET"
   else
     log "building with cargo (needs a configured arm-linux-gnueabihf linker)"
-    run cargo build --release --target "$TARGET"
+    run cargo build --release -p todoers --target "$TARGET"
   fi
 fi
 

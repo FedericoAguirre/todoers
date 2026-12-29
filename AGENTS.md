@@ -87,7 +87,7 @@ Source of truth for AI agents and developers working on the Todoers app.
 
 ## 5\. Development workflow
 
-1. Start the development Redis with `docker compose up -d redis` (Database 1, 127.0.0.1:6379), export `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=1`, then `cargo run`. Verify the Todos page renders with 6 default rows for today.  
+1. Start the development Redis with `docker compose up -d redis` (Database 1, 127.0.0.1:6379), export `REDIS_URL=redis://127.0.0.1:6379` and `REDIS_DB=1`, then `cargo run -p todoers`. Verify the Todos page renders with 6 default rows for today.  
 2. Implement one user story at a time, in spec order: core single page → split pages \+ menu → clone → gadget → reports.  
 3. Keep a change small and shippable: route \+ service \+ repository \+ template  
    + test, then move on. Do not stack unrelated stories in one change.  
