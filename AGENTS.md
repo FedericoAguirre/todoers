@@ -5,11 +5,13 @@ Source of truth for AI agents and developers working on the Todoers app.
 ## 1\. System overview
 
 - **What it is:** a single-user TODO application. One day at a time: pick a day in the calendar, manage that day's TODOs (description, priority 1–6, category, `is_done`), and track progress.  
-- **Stack:** Rust \+ Axum, server-side rendered frontend, HTMX, Tailwind, Redis (unauthenticated). No client-side router, no SPA framework.  
+- **Stack:** Rust \+ Axum, server-side rendered frontend, HTMX, Tailwind, Redis (unauthenticated). No client-side router, no SPA framework. Cargo workspace: `apps/todoers` (web app), `crates/todo-domain` (shared TODO + CDC event contract), and later `apps/cdc-consumer`; `analytics/` is reserved for the future BI feature.  
 - **Dev machine:** macOS, MacBook Pro M3. Development Redis runs in Docker (`docker compose up -d redis`): Redis 6.2 pinned, `127.0.0.1:6379` localhost-only, Database 1, data in the named volume `todoers_redis-data`.  
 - **Production server:** Raspberry Pi 2 Model B, Raspbian 11 (bullseye) armv6l, 32-bit, kernel 6.1.21+. Local system Redis 6.2.6 on the default port, Database 0. Deploy with `scripts/deploy.sh` (cross-compile, `scp` to the Pi's `$HOME`, systemd service install/update + restart), driven by a git-ignored `.env` (template: `.env.example`). A GitHub workflow cross-compiles for Raspberry Pi and x86\_64. Docker is development-only and never part of the deployed artifact.  
 
 ## 2\. Architecture — non-negotiable
+
+- **Monorepo layout (020):** the root is a virtual Cargo workspace (`members = ["apps/todoers", "crates/*"]` plus the consumer app added by 020-03), with shared dependency versions in `[workspace.dependencies]` and the Pi release profile at the root. Each app has its own package, binary, version and deploy; apps never depend on apps. The one shared contract is `crates/todo-domain`: the `Todo` model and the CDC `ChangeEvent` schema v1, plus the `todo:changes` stream key. It has no Axum, HTTP, HTMX or Redis-client dependency and uses plain string field maps. Both apps compile against it, so **schema changes start in `todo-domain`** and must update producer and consumer in the same pull request. Event parsing stays strict (018); TODO hash reading stays tolerant for legacy fields (017/018-01).
 
 - **Strict MVC at all times**, including a dedicated data-access layer. No Redis call from a controller or a template. Flow: `Route (Axum handler) → Controller → Service → Repository (Redis) → Template`.
 

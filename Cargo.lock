@@ -1010,6 +1010,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "todo-domain"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+]
+
+[[package]]
 name = "todoers"
 version = "1.4.0"
 dependencies = [
@@ -1018,6 +1025,7 @@ dependencies = [
  "chrono",
  "flate2",
  "redis",
+ "todo-domain",
  "tokio",
  "tower-http",
 ]
