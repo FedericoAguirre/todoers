@@ -4,6 +4,8 @@
 //! the consumer-group settings. Every value is validated at startup so a bad
 //! environment fails with a clear message before any Redis command runs.
 
+use std::path::PathBuf;
+
 use todo_domain::CHANGES_STREAM;
 
 /// Fixed consumer group name on the CDC stream.
@@ -26,6 +28,7 @@ pub struct Config {
     pub start_id: String,
     pub batch_size: usize,
     pub block_ms: usize,
+    pub sqlite_path: PathBuf,
 }
 
 impl Config {
@@ -92,6 +95,29 @@ impl Config {
             parse_positive("CDC_BATCH_SIZE", get("CDC_BATCH_SIZE"), DEFAULT_BATCH_SIZE)?;
         let block_ms = parse_positive("CDC_BLOCK_MS", get("CDC_BLOCK_MS"), DEFAULT_BLOCK_MS)?;
 
+        let home = get("HOME")
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            });
+        let sqlite_path = match get("CDC_SQLITE_PATH") {
+            None => home
+                .map(|home| PathBuf::from(home).join("todos_log.db"))
+                .ok_or_else(|| {
+                    "CDC_SQLITE_PATH is not set and HOME is unavailable to resolve ~/todos_log.db"
+                        .to_string()
+                })?,
+            Some(raw) => {
+                let raw = raw.trim();
+                if raw.is_empty() {
+                    return Err("CDC_SQLITE_PATH must not be empty".to_string());
+                }
+                expand_home(raw, home.as_deref())?
+            }
+        };
+
         Ok(Self {
             redis_url,
             redis_db,
@@ -100,8 +126,23 @@ impl Config {
             start_id,
             batch_size,
             block_ms,
+            sqlite_path,
         })
     }
+}
+
+fn expand_home(raw: &str, home: Option<&str>) -> Result<PathBuf, String> {
+    if raw == "~" || raw.starts_with("~/") {
+        let home = home.ok_or_else(|| {
+            format!("CDC_SQLITE_PATH uses ~ but HOME is unavailable to resolve {raw:?}")
+        })?;
+        let rest = raw.strip_prefix("~/").unwrap_or("");
+        if rest.is_empty() {
+            return Ok(PathBuf::from(home));
+        }
+        return Ok(PathBuf::from(home).join(rest));
+    }
+    Ok(PathBuf::from(raw))
 }
 
 fn parse_positive(name: &str, raw: Option<String>, default: usize) -> Result<usize, String> {
@@ -183,6 +224,7 @@ mod tests {
         assert_eq!(config.batch_size, 100);
         assert_eq!(config.block_ms, 5000);
         assert!(!config.consumer_name.is_empty());
+        assert!(config.sqlite_path.ends_with("todos_log.db"));
     }
 
     #[test]
@@ -195,6 +237,7 @@ mod tests {
             ("CDC_START_ID", "$"),
             ("CDC_BATCH_SIZE", "25"),
             ("CDC_BLOCK_MS", "250"),
+            ("CDC_SQLITE_PATH", "/tmp/todos_test.db"),
         ])
         .unwrap();
         assert_eq!(config.redis_url, "redis://10.0.0.2:6380");
@@ -204,6 +247,29 @@ mod tests {
         assert_eq!(config.start_id, "$");
         assert_eq!(config.batch_size, 25);
         assert_eq!(config.block_ms, 250);
+        assert_eq!(config.sqlite_path, PathBuf::from("/tmp/todos_test.db"));
+    }
+
+    #[test]
+    fn sqlite_path_defaults_to_home_and_expands_tilde() {
+        let config = parse(&[
+            ("HOME", "/home/todoers"),
+            ("CDC_SQLITE_PATH", "~/data/log.db"),
+        ])
+        .unwrap();
+        assert_eq!(
+            config.sqlite_path,
+            PathBuf::from("/home/todoers/data/log.db")
+        );
+
+        let config = parse(&[("HOME", "/home/todoers")]).unwrap();
+        assert_eq!(
+            config.sqlite_path,
+            PathBuf::from("/home/todoers/todos_log.db")
+        );
+
+        let error = parse(&[("CDC_SQLITE_PATH", "   ")]).unwrap_err();
+        assert!(error.contains("CDC_SQLITE_PATH"), "{error}");
     }
 
     #[test]

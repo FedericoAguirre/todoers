@@ -388,6 +388,7 @@ mod tests {
             start_id: "0".to_string(),
             batch_size: 100,
             block_ms: 50,
+            sqlite_path: std::path::PathBuf::from("test-todos-log.db"),
         }
     }
 
