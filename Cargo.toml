@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/todoers", "crates/*"]
+members = ["apps/todoers", "apps/cdc-consumer", "crates/*"]
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
