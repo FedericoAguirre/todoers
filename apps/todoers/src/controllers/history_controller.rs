@@ -213,7 +213,16 @@ mod tests {
     #[tokio::test]
     async fn lifecycle_history_and_aggregate_end_to_end() {
         let (_log, state) = stack();
-        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        // `cycle_times` windows by the America/Mexico_City completion date
+        // (018-05, fixed UTC-6), so the planned date and the query range must
+        // use that calendar day. A `Local` date differs from it for six hours
+        // every UTC day, which made this test fail on UTC runners between
+        // 00:00 and 06:00 UTC.
+        let mexico_city = chrono::FixedOffset::west_opt(6 * 3600).expect("UTC-6 is a valid offset");
+        let today = chrono::Utc::now()
+            .with_timezone(&mexico_city)
+            .format("%Y-%m-%d")
+            .to_string();
         let todo = Todo::new(&today, "Task", 1, false, "Work").unwrap();
         state.todos.save(&todo).await.unwrap();
 

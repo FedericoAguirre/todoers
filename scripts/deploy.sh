@@ -2,19 +2,25 @@
 #
 # Deploy Todoers to the Raspberry Pi: cross-compile the armv6l binary (or
 # download the CI-built artifact with --from-ci), copy it to the Pi's $HOME
-# over scp, then install/update the `todoers` systemd service through
-# scripts/pi/install-service.sh and restart it.
+# over scp, then install/update the component's systemd service and restart it.
+#
+# Components (--component, default todoers):
+#   todoers       the web app, installed by scripts/pi/install-service.sh
+#   cdc-consumer  the SQLite sink, installed by
+#                 scripts/pi/install-cdc-consumer-service.sh
+# Deploying one component never touches the other service or its data.
 #
 # Connection details and Redis parameters come from a .env file at the repo
 # root (template: .env.example). See README.md -> "Raspberry Pi / Service
 # Deployment" for the full procedure.
 #
 # Usage:
-#   ./scripts/deploy.sh                 # build + transfer + service update
-#   ./scripts/deploy.sh --from-ci       # download the CI artifact instead of building
-#   ./scripts/deploy.sh --skip-build    # reuse target/<target>/release/todoers
-#   ./scripts/deploy.sh --dry-run       # print what would run, touch nothing
-#   ./scripts/deploy.sh --env-file PATH # use an alternative .env file
+#   ./scripts/deploy.sh                        # build + transfer + todoers update
+#   ./scripts/deploy.sh --component cdc-consumer
+#   ./scripts/deploy.sh --from-ci              # download the CI artifact instead of building
+#   ./scripts/deploy.sh --skip-build           # reuse target/<target>/release/<binary>
+#   ./scripts/deploy.sh --dry-run              # print what would run, touch nothing
+#   ./scripts/deploy.sh --env-file PATH        # use an alternative .env file
 #
 # Requirements: bash, ssh/scp, curl; a way to cross-compile for
 # arm-unknown-linux-gnueabihf (cross + Docker, cargo-zigbuild + zig, or a
@@ -29,14 +35,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # and the GitHub repository from the working directory.
 cd "$REPO_ROOT"
 TARGET="arm-unknown-linux-gnueabihf"
-BINARY="$REPO_ROOT/target/$TARGET/release/todoers"
-HELPER="$REPO_ROOT/scripts/pi/install-service.sh"
-SERVICE_NAME="todoers"
 APP_PORT="3000" # the app binds 0.0.0.0:3000 (fixed in apps/todoers/src/main.rs)
 CI_WORKFLOW="release.yml"
-CI_ARTIFACT="todoers-armv6l"
 
 ENV_FILE="$REPO_ROOT/.env"
+COMPONENT="todoers"
 SKIP_BUILD=0
 DRY_RUN=0
 FROM_CI=0
@@ -46,17 +49,22 @@ usage() {
   cat <<'USAGE'
 Deploy Todoers to the Raspberry Pi: cross-compile the armv6l binary (or
 download the CI-built artifact), copy it to the Pi's $HOME over scp, then
-install/update the `todoers` systemd service and restart it.
+install/update the systemd service and restart it.
 
 Usage:
-  ./scripts/deploy.sh                    build + transfer + service update
-  ./scripts/deploy.sh --from-ci          download todoers-armv6l from the latest
-                                         successful release.yml run, then deploy
+  ./scripts/deploy.sh                    build + transfer + todoers update
+  ./scripts/deploy.sh --component cdc-consumer
+                                         deploy the CDC SQLite sink instead
+  ./scripts/deploy.sh --from-ci          download the armv6l artifact from the
+                                         latest successful release.yml run
   ./scripts/deploy.sh --from-ci --run-id ID
                                          deploy the artifact of a specific run
-  ./scripts/deploy.sh --skip-build       reuse target/<target>/release/todoers
+  ./scripts/deploy.sh --skip-build       reuse target/<target>/release/<binary>
   ./scripts/deploy.sh --dry-run          print what would run, touch nothing
   ./scripts/deploy.sh --env-file PATH    use an alternative .env file
+
+Components: todoers (default) or cdc-consumer. Deploying one never touches the
+other's service or data.
 
 Configuration comes from .env (template: .env.example). See README.md ->
 "Raspberry Pi / Service Deployment".
@@ -65,6 +73,11 @@ USAGE
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --component)
+      [[ $# -ge 2 ]] || { echo "error: --component needs a value (todoers|cdc-consumer)" >&2; exit 2; }
+      COMPONENT="$2"
+      shift 2
+      ;;
     --env-file)
       [[ $# -ge 2 ]] || { echo "error: --env-file needs a path" >&2; exit 2; }
       ENV_FILE="$2"
@@ -82,6 +95,30 @@ while [[ $# -gt 0 ]]; do
     *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+case "$COMPONENT" in
+  todoers)
+    PACKAGE="todoers"
+    BINARY_NAME="todoers"
+    HELPER="$REPO_ROOT/scripts/pi/install-service.sh"
+    REMOTE_HELPER="install-service.sh"
+    SERVICE_NAME="todoers"
+    CI_ARTIFACT="todoers-armv6l"
+    ;;
+  cdc-consumer)
+    PACKAGE="cdc-consumer"
+    BINARY_NAME="cdc-consumer"
+    HELPER="$REPO_ROOT/scripts/pi/install-cdc-consumer-service.sh"
+    REMOTE_HELPER="install-cdc-consumer-service.sh"
+    SERVICE_NAME="cdc-consumer"
+    CI_ARTIFACT="cdc-consumer-armv6l"
+    ;;
+  *)
+    echo "error: unknown component: $COMPONENT (expected todoers or cdc-consumer)" >&2
+    exit 2
+    ;;
+esac
+BINARY="$REPO_ROOT/target/$TARGET/release/$BINARY_NAME"
 
 if [[ -n "$RUN_ID" && "$FROM_CI" -eq 0 ]]; then
   echo "error: --run-id only makes sense together with --from-ci" >&2
@@ -119,6 +156,7 @@ RASPBERRY_PORT="${RASPBERRY_PORT:-22}"
 RASPBERRY_PASSWORD="${RASPBERRY_PASSWORD:-}"
 REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
 REDIS_DB="${REDIS_DB:-0}"
+CDC_SQLITE_PATH="${CDC_SQLITE_PATH:-}"
 
 [[ -n "$RASPBERRY_USER" ]] || die "RASPBERRY_USER is not set in $ENV_FILE"
 [[ -n "$RASPBERRY_HOST" ]] || die "RASPBERRY_HOST is not set in $ENV_FILE"
@@ -168,7 +206,7 @@ if [[ "$FROM_CI" -eq 1 ]]; then
   fi
   run gh run download "$RUN_ID" --name "$CI_ARTIFACT" --dir "$CI_TMP"
   run mkdir -p "$(dirname "$BINARY")"
-  run mv -f "$CI_TMP/todoers" "$BINARY"
+  run mv -f "$CI_TMP/$BINARY_NAME" "$BINARY"
   SKIP_BUILD=1
   if [[ "$DRY_RUN" -eq 0 ]]; then
     [[ -f "$BINARY" ]] || die "the $CI_ARTIFACT artifact did not contain the expected binary: $BINARY"
@@ -188,13 +226,13 @@ if [[ "$SKIP_BUILD" -eq 1 ]]; then
 else
   if command -v cross >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
     log "building with cross (Docker, same toolchain as CI)"
-    run cross build --release -p todoers --target "$TARGET"
+    run cross build --release -p "$PACKAGE" --target "$TARGET"
   elif command -v cargo-zigbuild >/dev/null 2>&1; then
     log "building with cargo-zigbuild (zig as the cross linker)"
-    run cargo zigbuild --release -p todoers --target "$TARGET"
+    run cargo zigbuild --release -p "$PACKAGE" --target "$TARGET"
   else
     log "building with cargo (needs a configured arm-linux-gnueabihf linker)"
-    run cargo build --release -p todoers --target "$TARGET"
+    run cargo build --release -p "$PACKAGE" --target "$TARGET"
   fi
 fi
 
@@ -210,26 +248,38 @@ fi
 
 log "copying binary and helper to $REMOTE:~/"
 # Relative scp destinations land in the remote user's $HOME.
-run "${SCP[@]}" "${SSH_OPTS[@]}" -P "$RASPBERRY_PORT" "$BINARY" "$REMOTE:todoers"
-run "${SCP[@]}" "${SSH_OPTS[@]}" -P "$RASPBERRY_PORT" "$HELPER" "$REMOTE:install-service.sh"
+run "${SCP[@]}" "${SSH_OPTS[@]}" -P "$RASPBERRY_PORT" "$BINARY" "$REMOTE:$BINARY_NAME"
+run "${SCP[@]}" "${SSH_OPTS[@]}" -P "$RASPBERRY_PORT" "$HELPER" "$REMOTE:$REMOTE_HELPER"
 
 # --- 3. Service install/update + restart -------------------------------------
 
 log "installing/updating the $SERVICE_NAME service and restarting it"
 # printf %q keeps values with spaces or shell metacharacters intact remotely.
-REMOTE_CMD="REDIS_URL=$(printf '%q' "$REDIS_URL") REDIS_DB=$(printf '%q' "$REDIS_DB") bash ~/install-service.sh ~/todoers"
+if [[ "$COMPONENT" == "cdc-consumer" ]]; then
+  REMOTE_CMD="REDIS_URL=$(printf '%q' "$REDIS_URL") REDIS_DB=$(printf '%q' "$REDIS_DB") CDC_SQLITE_PATH=$(printf '%q' "$CDC_SQLITE_PATH") bash ~/$REMOTE_HELPER ~/$BINARY_NAME"
+else
+  REMOTE_CMD="REDIS_URL=$(printf '%q' "$REDIS_URL") REDIS_DB=$(printf '%q' "$REDIS_DB") bash ~/$REMOTE_HELPER ~/$BINARY_NAME"
+fi
 # -t allocates a remote tty so sudo can prompt if it ever needs a password.
 run "${SSH[@]}" "${SSH_OPTS[@]}" -t -p "$RASPBERRY_PORT" "$REMOTE" "$REMOTE_CMD"
 
-# --- 4. Smoke check from this machine ----------------------------------------
+# --- 4. Health check / smoke check -------------------------------------------
 
-if [[ "$DRY_RUN" -eq 0 ]]; then
-  if curl -fsS --max-time 10 "http://$RASPBERRY_HOST:$APP_PORT/health" >/dev/null 2>&1; then
-    log "health check ok: http://$RASPBERRY_HOST:$APP_PORT/health"
-  else
-    warn "the Pi verified /health locally, but http://$RASPBERRY_HOST:$APP_PORT/health is not reachable from here (firewall or network isolation?)"
+if [[ "$COMPONENT" == "todoers" ]]; then
+  if [[ "$DRY_RUN" -eq 0 ]]; then
+    if curl -fsS --max-time 10 "http://$RASPBERRY_HOST:$APP_PORT/health" >/dev/null 2>&1; then
+      log "health check ok: http://$RASPBERRY_HOST:$APP_PORT/health"
+    else
+      warn "the Pi verified /health locally, but http://$RASPBERRY_HOST:$APP_PORT/health is not reachable from here (firewall or network isolation?)"
+    fi
   fi
-fi
 
-log "deployed. Open http://$RASPBERRY_HOST:$APP_PORT/ and smoke-test one autosave edit."
-log "rollback on the Pi: sudo install -m 0755 /usr/local/bin/$SERVICE_NAME.prev /usr/local/bin/$SERVICE_NAME && sudo systemctl restart $SERVICE_NAME"
+  log "deployed. Open http://$RASPBERRY_HOST:$APP_PORT/ and smoke-test one autosave edit."
+  log "rollback on the Pi: sudo install -m 0755 /usr/local/bin/$SERVICE_NAME.prev /usr/local/bin/$SERVICE_NAME && sudo systemctl restart $SERVICE_NAME"
+else
+  # The Pi helper already verified the service is active, logged its startup
+  # line and opened todos_log; it printed the current row count.
+  log "deployed. Check the sink on the Pi: journalctl -u $SERVICE_NAME -f"
+  log "compare row counts on the Pi: redis-cli -n $REDIS_DB XLEN todo:changes vs sqlite3 -readonly <CDC_SQLITE_PATH> 'SELECT COUNT(*) FROM todos_log;'"
+  log "rollback on the Pi: sudo install -m 0755 /usr/local/bin/$SERVICE_NAME.prev /usr/local/bin/$SERVICE_NAME && sudo systemctl restart $SERVICE_NAME (todos_log.db and the consumer group position stay untouched)"
+fi
