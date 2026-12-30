@@ -11,6 +11,56 @@ the historical stream; `cdc-sqlite` starts at `CDC_START_ID` (default `0`) so
 the first deployment replays the full stream into SQLite. The old group is
 left in place.
 
+## Schemas
+
+`todos_log` — one row per stream entry (event schema v1 + ingestion metadata):
+
+| Column | Type | Source |
+| - | - | - |
+| `stream_id` | TEXT PRIMARY KEY | Redis stream entry ID (idempotency key) |
+| `v` | INTEGER | event schema version (always `1`) |
+| `ts_ms` | INTEGER | event `ts`, epoch ms UTC |
+| `op` | TEXT | `created`/`updated`/`completed`/`reopened`/`deleted`/`baseline` |
+| `todo_id` | INTEGER | stable TODO id |
+| `date` | TEXT | planned date `YYYY-MM-DD` |
+| `priority` | INTEGER | priority after the change |
+| `todo` | TEXT | description after the change |
+| `category` | TEXT | category after the change |
+| `is_done` | INTEGER | `0`/`1` |
+| `time_minutes` | INTEGER | `0..=10080`, exactly as emitted |
+| `cloned_from` | INTEGER NULL | source id for clone events, else NULL |
+| `source` | TEXT | `app`/`clone`/`import` |
+| `ingested_at_ms` | INTEGER | consumer clock at checkpoint time |
+
+Indexes: `idx_todos_log_todo_id_ts (todo_id, ts_ms)` and
+`idx_todos_log_op_ts (op, ts_ms)`. There is no current-state table; state is
+derived from the log.
+
+`todos_log_dead_letter` — `stream_id` TEXT PRIMARY KEY, `raw_fields` TEXT
+(the entry's fields as `key=value` lines, sorted by field name), `reason` TEXT,
+`ingested_at_ms` INTEGER.
+
+`schema_version` — one row with the current version (`1`). The database is
+opened with WAL journal mode, `synchronous=NORMAL` and a 5 s busy timeout, and
+the schema is created idempotently at open. Only SQLite 3.34.1-compatible
+features are used: the Pi links its system `libsqlite3` and the `bundled`
+feature is never enabled.
+
+### Changing the schema
+
+Bump the version and migrate inside `SqliteStore::open`, next to the
+idempotent `CREATE TABLE IF NOT EXISTS` block: read `schema_version`, apply the
+migration only when the stored version is older, then write the new version —
+all in one transaction. Never rely on `ALTER` being re-runnable, and never
+change a column that a deployed consumer is still writing: producer
+(`crates/todo-domain`) and consumer must move in the same pull request.
+
+## Freshness
+
+A checkpoint fires at most `CDC_CHECKPOINT_SECS` (10 s by default) after the
+first buffered entry, so a reader of `todos_log` sees data up to ~10 s behind
+the stream. The interval bounds analytical freshness, not correctness.
+
 ## Contract
 
 - **At-least-once with batch checkpoints.** `SqliteHandler` buffers parsed
@@ -73,6 +123,37 @@ The consumer group is created once with `XGROUP CREATE ... MKSTREAM`; an
 existing group is kept (its cursor is not reset), so `CDC_START_ID` only
 applies on first creation. Delete the group or use a fresh stream key to
 replay from a different position.
+
+## Operate, verify, back up, reset
+
+```bash
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT COUNT(*) FROM todos_log;'
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT op, COUNT(*) FROM todos_log GROUP BY op;'
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT stream_id, reason FROM todos_log_dead_letter;'
+redis-cli -n 1 XLEN todo:changes
+redis-cli -n 1 XPENDING todo:changes cdc-sqlite     # 0 after a checkpoint
+```
+
+After a catch-up or a restart, `todos_log` row count equals `XLEN todo:changes`
+minus the dead-letter rows, and `XPENDING` is `0`.
+
+**Force a full replay** (also the way to prove idempotency): stop the consumer,
+rewind the group cursor, start it again.
+
+```bash
+redis-cli -n 1 XGROUP SETID todo:changes cdc-sqlite 0
+```
+
+Every entry is redelivered and absorbed by `INSERT OR IGNORE`, so no new rows
+appear (the journal shows `duplicates=` equal to the batch size).
+`XGROUP DESTROY todo:changes cdc-sqlite` makes the next start recreate the
+group at `CDC_START_ID` (`0` replays history, `$` skips it).
+
+**Backup.** WAL means three files (`todos_log.db`, `-wal`, `-shm`). Copy the
+database together with its `-wal` while the consumer is stopped, or take a
+consistent online copy with `sqlite3 "$CDC_SQLITE_PATH" ".backup
+/tmp/todos_log-backup.db"`; `-shm` is regenerated. No rotation or automated
+backup exists in this feature.
 
 ## Pi deployment
 

@@ -31,9 +31,58 @@ cargo run --release -p todoers        # web app on http://localhost:3000
 cargo run -p cdc-consumer             # CDC consumer in a second terminal
 ```
 
-### CDC consumer (`apps/cdc-consumer`)
+### CDC sink (`apps/cdc-consumer` → SQLite `todos_log`)
 
-The consumer reads the `todo:changes` stream through the Redis consumer group `cdc-sqlite` and persists every event into SQLite (`todos_log`) in batch checkpoints. The group changed from 020's `cdc-consumer` because that group already ACKed the historical stream; `cdc-sqlite` starts at `CDC_START_ID` (default `0`) so first deployment replays the full history into the analytical store. Configuration by environment:
+The consumer is the analytical sink of the change stream. The path of one TODO change:
+
+```text
+todoers web app (ChangeLogRepository decorator, feature 018)
+  → XADD todo:changes                Redis Stream, event schema v1
+    → XREADGROUP GROUP cdc-sqlite    at-least-once delivery
+      → SqliteHandler buffer         parsed events + malformed dead letters
+        → one SQLite transaction     todos_log + todos_log_dead_letter
+          → XACK                     exactly the committed stream IDs
+```
+
+The consumer reads the `todo:changes` stream through the Redis consumer group `cdc-sqlite` and persists every event into SQLite (`todos_log`) in batch checkpoints. The group changed from 020's `cdc-consumer` because that group already ACKed the historical stream; `cdc-sqlite` starts at `CDC_START_ID` (default `0`) so first deployment replays the full history into the analytical store.
+
+#### Schemas
+
+`todos_log` holds one row per stream entry, mirroring event schema v1 plus ingestion metadata:
+
+| Column | Type | Source |
+| - | - | - |
+| `stream_id` | TEXT PRIMARY KEY | Redis stream entry ID (the idempotency key) |
+| `v` | INTEGER | event schema version (always `1`) |
+| `ts_ms` | INTEGER | event `ts`, epoch milliseconds UTC |
+| `op` | TEXT | `created` / `updated` / `completed` / `reopened` / `deleted` / `baseline` |
+| `todo_id` | INTEGER | stable TODO id |
+| `date` | TEXT | planned date `YYYY-MM-DD` |
+| `priority` | INTEGER | priority after the change |
+| `todo` | TEXT | description after the change |
+| `category` | TEXT | category after the change |
+| `is_done` | INTEGER | `0` / `1` |
+| `time_minutes` | INTEGER | `0..=10080`, exactly as emitted |
+| `cloned_from` | INTEGER NULL | source TODO id for clone events, else NULL |
+| `source` | TEXT | `app` / `clone` / `import` |
+| `ingested_at_ms` | INTEGER | consumer wall clock at checkpoint time |
+
+Indexes: `idx_todos_log_todo_id_ts` on `(todo_id, ts_ms)` for per-task history and `idx_todos_log_op_ts` on `(op, ts_ms)` for BI filters. There is no current-state table: state is derived from the log.
+
+`todos_log_dead_letter` holds entries that failed schema-v1 validation, so nothing is silently dropped:
+
+| Column | Type | Source |
+| - | - | - |
+| `stream_id` | TEXT PRIMARY KEY | Redis stream entry ID |
+| `raw_fields` | TEXT | the entry's fields as `key=value` lines, sorted by field name |
+| `reason` | TEXT | the validation error |
+| `ingested_at_ms` | INTEGER | consumer wall clock at checkpoint time |
+
+`schema_version` is a one-row table holding the current schema version (`1`). The database is opened with WAL journal mode, `synchronous=NORMAL` and a 5 s busy timeout, so a reader (a future BI tool) can read while the consumer writes; the schema is created idempotently at open (`CREATE TABLE IF NOT EXISTS`). Only SQLite 3.34.1-compatible features are used, because the Pi links its system `libsqlite3` (no `bundled`).
+
+#### Configuration
+
+Every setting comes from the environment and is validated at startup:
 
 | Variable | Default | Meaning |
 | - | - | - |
@@ -51,6 +100,56 @@ The consumer reads the `todo:changes` stream through the Redis consumer group `c
 `CDC_START_ID` only applies when the group is first created (`XGROUP CREATE ... MKSTREAM`); an existing group keeps its cursor. Delete the group or use a fresh stream key to change the starting position.
 
 **At-least-once / batch checkpoint contract.** The handler buffers parsed events and malformed dead letters, then commits the buffer in one SQLite transaction when `CDC_BATCH_MAX` entries are reached, `CDC_CHECKPOINT_SECS` elapse since the first buffered entry, or on graceful shutdown. The `XACK` for exactly the committed stream IDs happens only after the commit; inserts use `INSERT OR IGNORE` on `stream_id`, so redelivery after a crash between commit and ACK is absorbed without duplicates. On startup the consumer drains its own pending entries with `XREADGROUP` history IDs (paging through the PEL with a cursor, since uncommitted entries stay pending) before reading new entries (`>`), and a checkpoint failure keeps the buffer intact, ACKs nothing, pauses new reads and retries until SQLite accepts the transaction. A malformed entry that fails schema-v1 validation is logged with its stream ID and reason and written to `todos_log_dead_letter` in the same checkpoint transaction, then ACKed with the batch, so a poison entry never blocks valid entries. Each checkpoint logs batch size, inserted vs duplicate-ignored counts, dead-lettered count and duration. Entries are processed sequentially in stream-ID order. SIGINT/SIGTERM cancels a blocking read, checkpoints the partial batch, prints final counters, and exits 0. The consumer never modifies TODO data or appends to the stream: its only Redis writes are consumer-group bookkeeping (`XGROUP` and `XACK`).
+
+**Freshness bound.** A checkpoint fires at most `CDC_CHECKPOINT_SECS` (10 s by default) after the first buffered entry, so a reader of `todos_log` sees data up to ~10 s behind the stream. That is by design: the interval bounds analytical freshness, not correctness — correctness comes from commit-before-ACK plus idempotent inserts.
+
+#### Run it locally
+
+Against the development Redis in Database 1, with the database file in a directory that already exists (the consumer fails fast if it cannot open the file; the default is `~/todos_log.db`):
+
+```bash
+docker compose up -d redis
+export REDIS_URL=redis://127.0.0.1:6379
+export REDIS_DB=1
+export CDC_SQLITE_PATH="${TMPDIR:-/tmp}/todos_log.db"   # keep it out of the repo
+
+cargo run --release -p todoers        # terminal 1 — web app on http://localhost:3000
+cargo run -p cdc-consumer             # terminal 2 — the sink
+```
+
+The first run creates group `cdc-sqlite` at `0` and replays the whole stream (one-time catch-up); later runs resume from the group's committed position. Create, edit, complete or reopen a TODO in the web app — or delete one by importing a Markdown file that replaces its day, which is the app's only deletion path — and, within one checkpoint interval, a `checkpoint batch_size=… inserted=…` line appears and the rows land in `todos_log`.
+
+#### Operate, verify, back up, reset
+
+```bash
+# What the sink holds (read-only, safe while the consumer writes — WAL)
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT COUNT(*) FROM todos_log;'
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT op, COUNT(*) FROM todos_log GROUP BY op ORDER BY op;'
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT stream_id, reason FROM todos_log_dead_letter;'
+sqlite3 -readonly "$CDC_SQLITE_PATH" 'SELECT version FROM schema_version;'
+
+# What Redis holds
+redis-cli -n 1 XLEN todo:changes
+redis-cli -n 1 XPENDING todo:changes cdc-sqlite        # must be 0 after a checkpoint
+redis-cli -n 1 XINFO GROUPS todo:changes
+```
+
+After a catch-up or a restart, `todos_log` row count equals `XLEN todo:changes` minus the rows in `todos_log_dead_letter`, and `XPENDING` is `0`.
+
+**Backup.** WAL mode means the database is three files (`todos_log.db`, `todos_log.db-wal`, `todos_log.db-shm`). Copy `todos_log.db` together with `todos_log.db-wal` while the service is stopped, or take a consistent online copy with `sqlite3 "$CDC_SQLITE_PATH" ".backup /tmp/todos_log-backup.db"`; the `-shm` file is regenerated. No rotation or automated backup exists in this feature.
+
+**Reset the group / force a full replay.** The group cursor is what decides what is still to be delivered; `todos_log` itself is never truncated by the consumer. To replay the whole stream into SQLite again (after a restore, or to prove idempotency):
+
+```bash
+# Pi
+sudo systemctl stop cdc-consumer
+redis-cli -n 0 XGROUP SETID todo:changes cdc-sqlite 0
+sudo systemctl start cdc-consumer
+```
+
+Locally, stop the consumer with Ctrl-C and run the same `XGROUP SETID` against Database 1 before starting it again. Every entry is redelivered and absorbed by `INSERT OR IGNORE`, so the row count does not change (the journal shows `duplicates=` equal to the batch size). Deleting the group instead (`XGROUP DESTROY todo:changes cdc-sqlite`) makes the next start recreate it at `CDC_START_ID` — which is also how to skip history deliberately (`CDC_START_ID=$`). Deleting rows from `todos_log` by hand is the only way to lose history, and it is not a routine operation.
+
+**Dead letters.** A malformed entry is logged as `malformed_entry stream_id=… reason=… acked=true`, stored in `todos_log_dead_letter` with its raw fields and reason, and ACKed with its batch, so it never blocks valid entries. Inspect the table before deciding anything; re-adding a corrected entry to the stream is a producer-side operation, not a consumer one.
 
 On the Pi the consumer is a systemd service (`cdc-consumer`) installed by `scripts/deploy.sh --component cdc-consumer` into `/usr/local/bin/cdc-consumer` with unit `/etc/systemd/system/cdc-consumer.service`. It runs as the SSH user, sets `HOME`, `REDIS_URL`, `REDIS_DB=0` and `CDC_SQLITE_PATH=<service user's home>/todos_log.db` (overridable in `.env`), uses `Restart=on-failure`, and logs to the journal — `journalctl -u cdc-consumer -f` shows each `checkpoint batch_size=… inserted=…` line. See [Raspberry Pi / Service Deployment](#raspberry-pi--service-deployment) for first-deploy catch-up, row-count verification against `XLEN todo:changes`, rollback and database backup notes.
 
@@ -205,7 +304,7 @@ With Redis and the app running, open a day with no TODOs (for example `/day/2026
    The day view shows the task with priority 1, an unchecked box, `45` in its minutes field, weekday 4, and Shopping pre-selected.
 8. **Progress gadget** — open a day with recorded TODOs and confirm the compact gadget sits in the toolbar row to the left of the day navigation (date picker and Previous/Today/Next links), showing the total, completed and pending counts plus the completion ring and percentage, with the TODO list visible without scrolling. Check a row and confirm the gadget updates without a page reload; uncheck it and confirm the counts return. Add a description to an empty row and confirm the total increases immediately; clear it and confirm the total drops. Open a day with no TODOs and confirm the gadget shows zeros and an empty ring.
 9. **Reports** — record TODOs on a few days of the current week (some done, some pending, at least one empty category) and on the same week one year earlier. Open `/reports` and confirm it defaults to the current week with today's date selected, showing the summary, day-by-day trend, category breakdown, weekday pattern and both comparisons. Pick a date in an older week and confirm the report updates to that Monday–Sunday window without a reload; repeat with a date in an older month, quarter and year, confirming the trend granularity changes (day, day, Monday-based week, month) and the year mode shows a single baseline. Check that future-dated TODOs appear only under "planned ahead", that today is labeled in progress, and that a category named `Uncategorized` is merged with a footnote. Use the keyboard only to change the period and the date, then activate **Download chart (SVG)** and open the saved file: it must show the selected period's window, the completion rate and the bars with no missing text.
-10. **Import** — open `/import` and choose `ai/features/todos/006_import_todos/TODOS - 202511.md`. Confirm the summary reports one imported file, 30 days, 139 TODOs and the categories added, and that the file list shows those figures. Open `/day/2025-11-01` and confirm the imported rows and done states, with every imported row showing `0` minutes. Change one imported TODO in Redis, re-import the same file, and confirm the date was replaced (no duplicate) and other dates were untouched. Upload a file with a broken TODO line and confirm it is rejected with a line number, reports zeros, and writes nothing; then upload it together with a valid file and confirm only the valid file imports. Try four files and confirm the request is refused with a clear message. Repeat the import with keyboard only at 360 px width.
+10. **Import** — open `/import` and choose `ai/features/done/006_import_todos/TODOS - 202511.md`. Confirm the summary reports one imported file, 30 days, 139 TODOs and the categories added, and that the file list shows those figures. Open `/day/2025-11-01` and confirm the imported rows and done states, with every imported row showing `0` minutes. Change one imported TODO in Redis, re-import the same file, and confirm the date was replaced (no duplicate) and other dates were untouched. Upload a file with a broken TODO line and confirm it is rejected with a line number, reports zeros, and writes nothing; then upload it together with a valid file and confirm only the valid file imports. Try four files and confirm the request is refused with a clear message. Repeat the import with keyboard only at 360 px width.
 11. **Export** — open `/export` (its own nav entry, highlighted) and pick a start and end date that contain TODOs (one of them with a comma or a quote in its description), then press **Download CSV**. Open the file: header row ending in `time_minutes`, one row per TODO ordered by date then priority with the minutes in the last column, RFC 4180 escaping, `todos_YYYYMMDD_YYYYMMDD.csv` as the name. Leave the end date empty and confirm it defaults to today. Pick an empty range and confirm no file downloads and the page shows a notice. Submit an inverted range and confirm the 400 page. Confirm `/import` no longer shows an export form. Repeat with `curl` against `/api/todos/export`: valid range returns the same CSV, empty range returns 404 `no_todos_in_range`, missing start/invalid date/inverted range return 400 JSON. Use the form with keyboard only at 360 px width.
 
 ### Verify persistence directly in Redis
@@ -332,7 +431,7 @@ curl -OJ 'http://localhost:3000/api/todos/export?start=2026-12-01&end=2026-12-05
 
 A missing `end` defaults to today; a missing `start`, an invalid date, or a range whose start is after its end returns `400` with `{"error":"missing_start"}`, `{"error":"invalid_date"}` or `{"error":"inverted_range"}`. When the range has no TODOs the API returns `404` with `{"error":"no_todos_in_range"}` (the web page shows a notice instead of a file). A store failure returns `503` with `{"error":"store_unavailable"}` on the API and a retry page on the web route. There is no limit on the length of the range.
 
-The CSV has one header row, `key,date,weekday,priority,description,category,is_done`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
+The CSV has one header row, `key,date,weekday,priority,description,category,is_done,time_minutes`, and one row per recorded TODO ordered by date then priority. `key` is the Redis key (`todo:YYYYMMDD:priority:N`), `weekday` is Monday-based (1-7), `is_done` is `true`/`false`, `time_minutes` is the self-reported minutes (`0` when none), and every field is escaped per RFC 4180. The file is UTF-8 without BOM: Excel on Windows may misrender accented characters, a tradeoff accepted in favor of the standard format.
 
 ## Change history (CDC)
 
@@ -372,6 +471,11 @@ baseline assignment safely but is not a routine operation; restoring an old
 Redis snapshot without the stream (or vice versa) breaks history continuity
 and must be treated as a data-loss event, not a routine rollback. Take a
 snapshot (`BGSAVE`) before deploying this feature to production.
+
+The stream is also the source of the analytical store: `apps/cdc-consumer`
+sinks every event into SQLite `todos_log` in batch checkpoints — see the
+**CDC sink** section near the top of this README for the schemas, the
+at-least-once contract, and how to operate, back up and force a full replay.
 
 ## Raspberry Pi / Service Deployment
 
