@@ -19,7 +19,7 @@ HEADER = ["Feature", "Kind", "MinutesEstimation", "AIModel", "Start", "End",
           "FixesStart", "FixesEnd", "Fixes", "Notes"]
 KINDS = {"spec", "implementation", "fix", "deploy", "docs"}
 MODELS = {"hy4-flash", "deepseek-v4.1-flash", "big-pickle",
-          "claude-whatsapp", "qwen4-max"}
+          "claude-whatsapp", "qwen4-max", "minimax-m4"}
 FMT = "%Y-%m-%d %H:%M:%S"
 
 
